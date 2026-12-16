@@ -35,7 +35,7 @@ The fourth panel is 30 scan pixels across.
 Tudor Black, 48 pt, from the same 1897 book. Not a win on closeness:
 glyph-tracer uses half the points, and its scan error is a hair higher (0.0412 against 0.0406).
 
-`scripts/figures.sh` redraws these and six more in `docs/figures/`.
+`scripts/figures.sh` redraws these and six more in `docs/figures/`, and `scripts/png.sh docs/figures/*.svg` renders any of them to PNG.
 
 ## What it does differently
 
