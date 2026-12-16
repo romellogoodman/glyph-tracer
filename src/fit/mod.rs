@@ -89,6 +89,7 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 #[cfg_attr(not(feature = "stage-timing"), allow(dead_code))]
+mod cache;
 mod clock;
 mod cubic;
 mod extrema;
@@ -232,6 +233,8 @@ struct Fitter<'a> {
     near: &'a geom::Neighbours,
     /// Which of the glyph's contours this is.
     id: usize,
+    /// Cubics already fitted on this contour.
+    fits: cache::Fits,
     /// The tolerance at every vertex: the glyph's, or less where the stroke
     /// (or the gap) the vertex borders is thin.
     vtol: Vec<f64>,
@@ -277,6 +280,7 @@ impl<'a> Fitter<'a> {
             opts,
             near,
             id,
+            fits: cache::Fits::default(),
         }
     }
 }

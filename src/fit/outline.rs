@@ -3,7 +3,7 @@
 
 use super::Fitter;
 use super::clock::{self, Pass};
-use super::cubic::{Cubic, Trial, fit_one, smoothed};
+use super::cubic::{Cubic, Trial, smoothed};
 use super::geom::*;
 use super::structure::{Kind, Piece};
 use kurbo::{BezPath, PathEl, Point, Vec2};
@@ -515,7 +515,7 @@ impl Fitter<'_> {
             nodes.push(Node { knot: ka, shape: self.tiny(&ka, &kb, b) });
             return;
         }
-        let trial = fit_one(self.opts.tolerance, self.w, &pts, ka.tan, kb.tan);
+        let trial = self.fit_one(&pts, &ka, &kb);
         self.fit_rec(ka, kb, b, &pts, trial, nodes);
     }
 
@@ -541,7 +541,6 @@ impl Fitter<'_> {
         // even); the one whose halves fit better wins.
         let n = pts.len();
         let (p0, p3) = (pts[0], pts[n - 1]);
-        let tol = self.opts.tolerance;
         let cum = cumulative(pts);
         let len = cum[n - 1];
         let middle = cum.partition_point(|&s| s < 0.5 * len);
@@ -571,8 +570,8 @@ impl Fitter<'_> {
             left[k] = pos;
             let mut right = pts[k..].to_vec();
             right[0] = pos;
-            let lt = (k >= 2).then(|| fit_one(tol, self.w, &left, ka.tan, knot.tan));
-            let rt = (n - k >= 3).then(|| fit_one(tol, self.w, &right, knot.tan, kb.tan));
+            let lt = (k >= 2).then(|| self.fit_one(&left, &ka, &knot));
+            let rt = (n - k >= 3).then(|| self.fit_one(&right, &knot, &kb));
             let score = lt.map_or(0.0, |f| f.1).max(rt.map_or(0.0, |f| f.1));
             if choice.as_ref().is_none_or(|c| score < c.score) {
                 choice = Some(Split { score, knot, left, right, halves: [lt, rt] });
@@ -682,7 +681,7 @@ impl Fitter<'_> {
             let shape = if pts.len() < 3 {
                 self.tiny(from, to, z)
             } else {
-                self.accept(&fit_one(self.opts.tolerance, self.w, &pts, from.tan, to.tan), from, to, z)?
+                self.accept(&self.fit_one(&pts, from, to), from, to, z)?
             };
             let Shape::Cubic(c1, c2) = shape else { return None };
             let whole = Cubic { p: [from.pos, c1, c2, to.pos] };
@@ -723,7 +722,6 @@ impl Fitter<'_> {
     /// One step of `merge`: the list with knots `k .. k+r-1` taken out, if
     /// they can be.
     fn merge_at(&self, nodes: &[Node], k: usize, r: usize) -> Option<Vec<Node>> {
-        let tol = self.opts.tolerance;
         let len = nodes.len();
         let removable = |k: &Knot| matches!(k.kind, KnotKind::Split | KnotKind::Extremum);
             let at = |j: usize| (k + j) % len;
@@ -777,7 +775,7 @@ impl Fitter<'_> {
             if !curves && let Some(next) = self.line_across(nodes, before, r, limit) {
                 return Some(next);
             }
-            let trial = fit_one(tol, self.w, &pts, ka.tan, kb.tan);
+            let trial = self.fit_one(&pts, &ka, &kb);
             let Some(shape) = self.accept(&trial, &ka, &kb, b) else { return None };
             if sum_sq(&pts, &trial.0) > limit * pts.len() as f64 {
                 return None;
