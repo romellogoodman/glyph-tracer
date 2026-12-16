@@ -1098,3 +1098,45 @@ fn every_extremum_is_an_on_curve_point() {
         }
     }
 }
+
+/// Print the knots of one corpus glyph, for reading while tuning:
+/// `GLYPH_TRACER_CORPUS=corpus GLYPH_TRACER_DUMP=face/dir cargo test --release dump_knots -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn dump_knots() {
+    let (Ok(root), Ok(dir)) = (std::env::var("GLYPH_TRACER_CORPUS"), std::env::var("GLYPH_TRACER_DUMP")) else { return };
+    let dir = std::path::Path::new(&root).join(dir);
+    let gray = crate::gray::Gray::load(&dir.join("gray.png")).expect("gray.png");
+    let mask = crate::gray::Gray::load(&dir.join("mask.png")).expect("mask.png");
+    let opts = crate::TraceOptions::default();
+    let found = crate::contour::trace(&gray, &opts.contour);
+    let kept: Vec<Vec<Point>> = found.polylines.into_iter().filter(|p| crate::mostly_inside(p, &mask)).collect();
+    let scale = opts.fit.scale(glyph_size(&kept));
+    let cleaned: Vec<Vec<Point>> = kept.iter().map(|c| clean(c)).collect();
+    let near = geom::Neighbours::new(&cleaned);
+    eprintln!("tolerance {:.3}, line tolerance {:.3}", scale.tolerance, scale.line_tolerance);
+    for (id, pts) in cleaned.iter().enumerate() {
+        if pts.len() < 3 {
+            continue;
+        }
+        let fitter = Fitter::new(pts, &scale, &near, id);
+        let Some(nodes) = fitter.run() else { continue };
+        eprintln!("contour {id}: {} vertices, {} knots", pts.len(), nodes.len());
+        for (k, x) in nodes.iter().enumerate() {
+            let next = nodes[(k + 1) % nodes.len()].knot.pos;
+            let shape = match x.shape {
+                outline::Shape::Line => "line ".to_string(),
+                outline::Shape::Cubic(a, b) => format!("cubic ({:.1} {:.1}) ({:.1} {:.1})", a.x, a.y, b.x, b.y),
+            };
+            eprintln!(
+                "  {k:3} {:9} v{:5} ({:7.2} {:7.2}) bonus {:.2} len {:6.1} {shape}",
+                format!("{:?}", x.knot.kind),
+                x.knot.i,
+                x.knot.pos.x,
+                x.knot.pos.y,
+                x.knot.bonus,
+                x.knot.pos.distance(next),
+            );
+        }
+    }
+}
