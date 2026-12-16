@@ -113,7 +113,7 @@ pub(crate) fn trace_counted(src: &Counted, opts: &ContourOptions) -> Contours {
     let next = |e: usize| -> usize {
         let i = e / 2;
         // The cell's top-left sample, and the side of the cell `e` is.
-        let (cell, from) = match (e % 2 == 0, ink(i)) {
+        let (cell, from) = match (e.is_multiple_of(2), ink(i)) {
             (true, true) => (i, Side::Top),
             (true, false) => (i - pw, Side::Bottom),
             (false, true) => (i - 1, Side::Right),
@@ -172,9 +172,9 @@ pub(crate) fn trace_counted(src: &Counted, opts: &ContourOptions) -> Contours {
         let idx = e / 2;
         let (x, y) = ((idx % pw) as f64, (idx / pw) as f64);
         let a = p[idx];
-        let b = if e % 2 == 0 { p[idx + 1] } else { p[idx + pw] };
+        let b = if e.is_multiple_of(2) { p[idx + 1] } else { p[idx + pw] };
         let t = ((level - a) as f64 / (b - a) as f64).clamp(0.0, 1.0);
-        if e % 2 == 0 { Point::new(x - 0.5 + t, y - 0.5) } else { Point::new(x - 0.5, y - 0.5 + t) }
+        if e.is_multiple_of(2) { Point::new(x - 0.5 + t, y - 0.5) } else { Point::new(x - 0.5, y - 0.5 + t) }
     };
 
     const EPS2: f64 = 1e-12; // (1e-6)^2
@@ -195,7 +195,7 @@ pub(crate) fn trace_counted(src: &Counted, opts: &ContourOptions) -> Contours {
                 crossed &= crossed - 1;
                 let sample = y * pw + w * 64 + bit;
                 for start in [2 * sample, 2 * sample + 1] {
-                    let is_crossed = if start % 2 == 0 { across } else { down } >> bit & 1 == 1;
+                    let is_crossed = if start.is_multiple_of(2) { across } else { down } >> bit & 1 == 1;
                     if !is_crossed || done[start / 64] >> (start % 64) & 1 == 1 {
                         continue;
                     }

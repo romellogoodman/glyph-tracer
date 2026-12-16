@@ -41,6 +41,10 @@ gray → contour → fit → refine → svg   trace: scan crop to outline
   `cargo run --release -- eval corpus/ --csv out/scores.csv --sheet out/sheet.html`.
   Read the summary against the potrace rows, then open the sheet and look at
   the worst glyphs. Numbers can improve while letters get worse.
+- Where the time goes, stage by stage and pass by pass over the corpus:
+  `cargo run --release --features stage-timing --example bench -- corpus/`
+  (`--paths FILE` writes every outline to the last bit, to show that a change
+  made for speed changed nothing else).
 - `eval` needs `potrace` on PATH (`brew install potrace`).
 - No code from potrace or any other GPL source goes into this repo. It is MIT.
 - Not published to crates.io or npm.

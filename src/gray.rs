@@ -314,10 +314,10 @@ impl EightBit {
     /// in f64 gives. `bin_of` must return less than 256.
     pub(crate) fn tally(&self, bin_of: impl Fn(f32) -> usize) -> ([u64; 256], [f64; 256]) {
         let (mut n, mut units) = ([0u64; 256], [0u64; 256]);
-        for level in 0..256 {
+        for (level, &count) in self.count.iter().enumerate() {
             let bin = bin_of(Self::ink(level));
-            n[bin] += self.count[level];
-            units[bin] += self.count[level] * Self::units(level);
+            n[bin] += count;
+            units[bin] += count * Self::units(level);
         }
         (n, units.map(|u| u as f64 / 4294967296.0))
     }
