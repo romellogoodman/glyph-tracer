@@ -144,6 +144,13 @@ impl Contour {
         self.nodes.len()
     }
 
+    /// The shoelace area of the polygon through the nodes (positive for an
+    /// outer boundary as `contour` winds it).
+    pub(super) fn polygon_area(&self) -> f64 {
+        let n = self.nodes.len();
+        (0..n).map(|i| self.nodes[i].p.to_vec2().cross(self.nodes[(i + 1) % n].p.to_vec2())).sum::<f64>() * 0.5
+    }
+
     fn at(&self, i: isize) -> &Node {
         &self.nodes[i.rem_euclid(self.nodes.len() as isize) as usize]
     }

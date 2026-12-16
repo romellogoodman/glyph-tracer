@@ -75,6 +75,20 @@ cell empty.
   shape?), not the target.
 - `edge_bias` near 0 with a lower `gray_mae` is the goal: the right weight,
   in the right place.
+- `gray_mae` pulls axis-aligned edges toward pixel centres. Coverage ramps
+  over one pixel and the scan over two or three, so for a vertical edge the
+  score is best with the edge about 0.4 of its true distance from the centre
+  of the pixel it crosses, and worst with it on a pixel boundary even when
+  that is where the scan's edge is. Slanted and curved edges average this
+  out. Measured on the train faces: refining against the raw scan gains
+  three times as much `gray_mae` as refining against the ramp-corrected
+  target, and leaves 80% of long horizontal and vertical lines in the middle
+  four tenths of a pixel (`refine_probe` in `src/refine/tests.rs`). A stage
+  can win this number by snapping stems to the pixel grid; check the probe.
+- `edge_bias` has the same root: its zero is where coverage and scan have
+  equal sums over the band, which is the contour's iso-level only if the
+  ramp is symmetric. `refine` moves the outline about 0.01 px outward, onto
+  the unblurred iso-level, and `edge_bias` reads that as heavier.
 
 ## Output
 

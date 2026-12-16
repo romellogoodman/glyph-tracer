@@ -1,16 +1,19 @@
 //! What the outline's coverage is compared with: the scan, per pixel, as the
 //! coverage a sharp edge at the same place would give.
 //!
-//! A scanned edge is a ramp a few pixels wide; exact-area coverage of an
-//! outline is a ramp exactly one pixel wide. Comparing the two directly has a
-//! minimum that depends on where the edge falls on the pixel grid: an edge a
-//! quarter of a pixel off a pixel centre is scored best about an eighth off
-//! it, so a vertical stem would be pulled toward the pixel grid. The scan is
-//! therefore put through the one monotone curve that turns its ramp into the
-//! coverage ramp. With the scan's ramp modelled as a Gaussian edge of width
-//! `sigma` (measured on the glyph, `estimate_sigma`), a pixel whose
-//! normalised ink is `s` lies `sigma * probit(s)` pixels inside the edge, and
-//! a sharp edge there covers `0.5 +` that much of it:
+//! A scanned edge is a ramp two or three pixels wide; exact-area coverage of
+//! an outline is a ramp exactly one pixel wide. Comparing the two directly
+//! has a minimum that depends on where the edge falls on the pixel grid: the
+//! pixel the edge crosses is matched best with the edge at about 0.4 of its
+//! true distance from that pixel's centre, so every horizontal and vertical
+//! edge is pulled toward the middle of a pixel, by up to a third of a pixel.
+//! (On the corpus that is what happens: see `refine_probe` in `tests`.)
+//!
+//! The scan is therefore put through the one monotone curve that turns its
+//! ramp into the coverage ramp. With the scan's ramp modelled as a Gaussian
+//! edge of width `sigma` (measured on the glyph, `estimate_sigma`), a pixel
+//! whose normalised ink is `s` lies `sigma * probit(s)` pixels inside the
+//! edge, and a sharp edge there covers `0.5 +` that much of it:
 //!
 //! ```text
 //! target = clamp(0.5 + sigma * (probit(s) - probit(s_level)), 0, 1)
@@ -20,7 +23,12 @@
 //! edge it asks for is the same iso-line `contour` traces: only how the pixels
 //! around it are weighed changes. It is applied pixel by pixel; nothing is
 //! deconvolved, and paper texture below the ramp and mottle above it clamp to
-//! 0 and 1.
+//! 0 and 1. Normalised ink is `(v - paper) / (ink - paper)` with the levels
+//! of `Gray::levels`, as in `eval::score`.
+//!
+//! A sigma that is too small leaves some of the pull toward pixel centres;
+//! one that is too large pushes edges to pixel boundaries instead. The
+//! probe shows both, and that the measured width does neither.
 
 use crate::gray::Gray;
 use std::sync::OnceLock;
@@ -63,7 +71,7 @@ pub(super) fn levels(img: &Gray) -> (f32, f32) {
     let mut count = [0u32; 256];
     let mut sum = [0.0f64; 256];
     for &v in &img.ink {
-        let bin = (v.clamp(0.0, 1.0) * 255.0).round() as usize;
+        let bin = (v.clamp(0.0, 1.0) * 255.0 + 0.5) as usize;
         count[bin] += 1;
         sum[bin] += v as f64;
     }
@@ -101,25 +109,27 @@ pub(super) struct Target<'a> {
     paper: f32,
     inv_span: f32,
     lut: Vec<f32>,
-    /// Per pixel: NaN not asked yet, `LEFT_OUT` not part of the objective,
-    /// else the target coverage.
+    /// Per pixel: 0 not asked yet, `LEFT_OUT` not part of the objective,
+    /// else the target coverage plus `KNOWN`. (Zero for "not asked" lets the
+    /// buffer come zeroed from the allocator, untouched where no edge goes.)
     cache: Vec<f32>,
     /// The ramp width the table was built for; 0 for the raw scan.
     pub sigma: f32,
 }
 
 const LEFT_OUT: f32 = -1.0;
+const KNOWN: f32 = 1.0;
 
 impl<'a> Target<'a> {
-    /// `level` is the contour's iso-level in ink units. `blur`: the ramp
+    /// `level` is the contour's iso-level in ink units. `ramp_sigma`: the ramp
     /// width in pixels, `None` to measure it on `edge` (image indices of
     /// pixels the outline crosses); 0 compares with the raw scan.
-    pub(super) fn new(img: &'a Gray, mask: Option<&'a Gray>, level: f32, blur: Option<f32>, edge: &[usize]) -> Self {
+    pub(super) fn new(img: &'a Gray, mask: Option<&'a Gray>, level: f32, ramp_sigma: Option<f32>, edge: &[usize]) -> Self {
         let (paper, ink) = levels(img);
         let inv_span = 1.0 / (ink - paper).max(1e-3);
         let s_level = (((level - paper) * inv_span) as f64).clamp(0.05, 0.95);
-        let mut t = Target { img, mask, paper, inv_span, lut: Vec::new(), cache: vec![f32::NAN; img.ink.len()], sigma: 0.0 };
-        let sigma = match blur {
+        let mut t = Target { img, mask, paper, inv_span, lut: Vec::new(), cache: vec![0.0; img.ink.len()], sigma: 0.0 };
+        let sigma = match ramp_sigma {
             Some(b) => b.max(0.0),
             None => t.estimate_sigma(s_level as f32, edge),
         };
@@ -146,10 +156,10 @@ impl<'a> Target<'a> {
     #[inline]
     pub(super) fn at(&mut self, i: usize) -> Option<f32> {
         let v = self.cache[i];
-        if v.is_nan() {
+        if v == 0.0 {
             return self.fill(i);
         }
-        (v >= 0.0).then_some(v)
+        (v > 0.0).then_some(v - KNOWN)
     }
 
     #[cold]
@@ -158,12 +168,12 @@ impl<'a> Target<'a> {
             let pos = self.scan(i) * LUT as f32;
             let k = (pos as usize).min(LUT - 1);
             let f = pos - k as f32;
-            self.lut[k] + f * (self.lut[k + 1] - self.lut[k])
+            KNOWN + self.lut[k] + f * (self.lut[k + 1] - self.lut[k])
         } else {
             LEFT_OUT
         };
         self.cache[i] = v;
-        (v >= 0.0).then_some(v)
+        (v > 0.0).then_some(v - KNOWN)
     }
 
     fn near_mask(&self, i: usize) -> bool {

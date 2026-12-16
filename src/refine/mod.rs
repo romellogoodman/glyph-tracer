@@ -11,11 +11,13 @@
 //!
 //! # Objective
 //!
-//! The sum over pixels of `(coverage - target)^2`, where `target` is the
-//! scan turned into the coverage a sharp edge would give (`target`). Only
-//! pixels an edge can reach ever change, so the sum is local to the outline
-//! by construction; with a mask, pixels more than a few pixels from its ink
-//! are left out, so a neighbouring letter in the crop pulls nothing.
+//! The sum over pixels of `(coverage - target)^2`. `target` is the scan put
+//! through one monotone curve per glyph that turns its edge ramp (a few
+//! pixels wide) into the ramp exact coverage has (one pixel wide); the
+//! reason, and the measurement that settles the curve, are in `target`.
+//! Only pixels an edge can reach ever change, so the sum is local to the
+//! outline by construction. With a mask, pixels more than a few pixels from
+//! its ink are left out, so a neighbouring letter in the crop pulls nothing.
 //!
 //! # What may change, and what may not (`model`)
 //!
@@ -34,10 +36,11 @@
 //!
 //! Block Gauss-Newton, one node at a time. Moving a node changes coverage
 //! only next to its two segments (four when a neighbour's handle follows a
-//! line), so its Jacobian is a handful of small re-rasterisations
-//! (`window`). Each step is damped (Levenberg-Marquardt), clipped to the
-//! parameters' ranges, and then tested exactly: it is taken only if the
-//! objective falls. A few sweeps over the nodes; a node that has stopped
+//! line). Its Jacobian is one walk along those segments, sharing the area
+//! the edge sweeps among the pixels it crosses. Each step is damped
+//! (Levenberg-Marquardt), clipped to the parameters' ranges, and then tested
+//! exactly by re-rasterising that stretch (`window`): it is taken only if
+//! the objective falls. A few sweeps over the nodes; a node that has stopped
 //! gaining is skipped until a neighbour moves.
 //!
 //! # Guards
@@ -46,10 +49,14 @@
 //!   further from the target than the fit was.
 //! - No step is taken that pushes coverage outside 0..1: the outline cannot
 //!   be made to cross itself or another contour.
+//! - No step is taken that gives a cubic an x/y extremum inside it that the
+//!   fitted cubic did not have, or moves one that `fit` left beside a corner
+//!   further in: every extreme that had a point still has it.
+//! - A small pull back to the fitted values holds whatever the scan says
+//!   nothing about (a point sliding along its own curve).
 //! - Ranges keep every handle pointing the way it did and every chord at
 //!   least half as long as it was.
-//! - A contour that still comes out wrong (a value that is not finite) is
-//!   returned as `fit` left it.
+//! - If the result is not finite it is dropped and the fit's outline returned.
 
 mod model;
 mod solve;
@@ -72,12 +79,12 @@ pub struct RefineOptions {
     /// Width of the scan's edge ramp (the sigma of a Gaussian edge, in
     /// pixels) used to build the target. `None` measures it on the glyph;
     /// 0 compares coverage with the scan as it is.
-    pub blur: Option<f32>,
+    pub ramp_sigma: Option<f32>,
 }
 
 impl Default for RefineOptions {
     fn default() -> Self {
-        RefineOptions { enabled: true, max_move: 1.0, sweeps: 4, blur: None }
+        RefineOptions { enabled: true, max_move: 1.0, sweeps: 4, ramp_sigma: None }
     }
 }
 

@@ -88,7 +88,7 @@ fn kinds(path: &BezPath) -> Vec<u8> {
 /// The refine objective of `path`, computed with the scoring rasteriser.
 fn objective(path: &BezPath, img: &Gray, mask: Option<&Gray>, opts: &RefineOptions, sigma: f32) -> f64 {
     let cov = raster::coverage(path, img.width, img.height);
-    let mut target = Target::new(img, mask, level(img), Some(opts.blur.unwrap_or(sigma)), &[]);
+    let mut target = Target::new(img, mask, level(img), Some(opts.ramp_sigma.unwrap_or(sigma)), &[]);
     (0..cov.len()).filter_map(|i| target.at(i).map(|t| ((cov[i] - t) as f64).powi(2))).sum()
 }
 
@@ -161,7 +161,7 @@ fn the_raw_scan_pulls_edges_toward_pixel_centres_and_the_target_does_not() {
         got.iter().zip(want).map(|(g, w)| (g - w).abs()).fold(0.0, f64::max)
     };
     let honest = worst(&RefineOptions::default());
-    let raw = worst(&RefineOptions { blur: Some(0.0), ..RefineOptions::default() });
+    let raw = worst(&RefineOptions { ramp_sigma: Some(0.0), ..RefineOptions::default() });
     assert!(honest < 0.05, "against the target the edges are {honest:.3} px off");
     assert!(raw > 0.1, "against the raw scan the edges are only {raw:.3} px off");
 }
@@ -187,12 +187,12 @@ fn refinement_never_raises_the_objective() {
     for (sigma, noise, tolerance) in [(0.8, 0.0, None), (1.0, 0.06, None), (1.3, 0.1, Some(1.5)), (0.6, 0.15, Some(2.5))] {
         let img = scan(&letter(), 70, 80, sigma, noise);
         let fit = fitted(&img, tolerance);
-        for blur in [None, Some(0.0)] {
-            let opts = RefineOptions { blur, ..RefineOptions::default() };
+        for ramp_sigma in [None, Some(0.0)] {
+            let opts = RefineOptions { ramp_sigma, ..RefineOptions::default() };
             let (out, stats) = refine_with_stats(&fit.path, &img, None, fit.level, &opts);
             let before = objective(&fit.path, &img, None, &opts, stats.sigma);
             let after = objective(&out, &img, None, &opts, stats.sigma);
-            assert!(after <= before + 1e-3, "objective rose from {before:.4} to {after:.4} (sigma {sigma}, blur {blur:?})");
+            assert!(after <= before + 1e-3, "objective rose from {before:.4} to {after:.4} (scan blur {sigma}, ramp {ramp_sigma:?})");
             // An independent rendering finds at least the gain the solver
             // claims (its own figure is net of the pull back to the fit).
             let found = before - after;
@@ -428,7 +428,7 @@ fn an_outline_that_leaves_the_image_is_handled() {
 /// `GLYPH_CORPUS=corpus cargo test --release refine_probe -- --ignored --nocapture`
 ///
 /// Prints the measured ramp widths, the time the stage takes, how far it
-/// shifts the outline's weight, and the test that settles how the scan
+/// moves points and shifts the outline's weight, and the test that settles how the scan
 /// should be compared: where on the pixel grid long horizontal and vertical
 /// lines end up. `fit` leaves them evenly spread. A target built with too
 /// narrow a ramp (the raw scan is the limit) gathers them at pixel centres,
@@ -449,7 +449,9 @@ fn refine_probe() {
     base.refine.enabled = false;
     let mut sigmas = Vec::new();
     let mut hist = [[0usize; 10]; 3];
-    let (mut seconds, mut shift, mut glyphs) = (0.0, 0.0, 0usize);
+    let mut moves: Vec<f64> = Vec::new();
+    let (mut seconds, mut traced, mut shift, mut glyphs) = (0.0, 0.0, 0.0, 0usize);
+    let mut times: Vec<(usize, f64, usize)> = Vec::new();
     for line in index.lines().skip(1) {
         let cols: Vec<&str> = line.split(',').collect();
         let (face, dir) = (cols[0], cols[2]);
@@ -458,15 +460,23 @@ fn refine_probe() {
         }
         let Ok(gray) = Gray::load(&root.join(dir).join("gray.png")) else { continue };
         let Ok(mask) = Gray::load(&root.join(dir).join("mask.png")) else { continue };
-        let t = crate::trace_glyph(&gray, Some(&mask), &base);
-        let raw = RefineOptions { blur: Some(0.0), ..RefineOptions::default() };
+        // Times are the best of three, so a busy machine does not count.
+        let best = |f: &mut dyn FnMut()| {
+            (0..3).map(|_| { let c = std::time::Instant::now(); f(); c.elapsed().as_secs_f64() }).fold(f64::INFINITY, f64::min)
+        };
+        let mut t = crate::trace_glyph(&gray, Some(&mask), &base);
+        let before = best(&mut || t = crate::trace_glyph(&gray, Some(&mask), &base));
+        let raw = RefineOptions { ramp_sigma: Some(0.0), ..RefineOptions::default() };
         let (p_raw, _) = refine_with_stats(&t.path, &gray, Some(&mask), t.level, &raw);
-        let clock = std::time::Instant::now();
-        let (p_lin, st) = refine_with_stats(&t.path, &gray, Some(&mask), t.level, &RefineOptions::default());
-        seconds += clock.elapsed().as_secs_f64();
+        let (mut p_lin, mut st) = (BezPath::new(), Stats::default());
+        let took = best(&mut || (p_lin, st) = refine_with_stats(&t.path, &gray, Some(&mask), t.level, &RefineOptions::default()));
+        seconds += took;
+        traced += before;
+        times.push((gray.ink.len(), took, points(&t.path).len()));
         sigmas.push(st.sigma);
         shift += (p_lin.area().abs() - t.path.area().abs()) / t.path.perimeter(0.1).max(1.0);
         glyphs += 1;
+        moves.extend(points(&p_lin).iter().zip(points(&t.path)).map(|(a, b)| a.distance(b)));
         let fit: Vec<PathSeg> = t.path.segments().collect();
         for (v, path) in [&t.path, &p_raw, &p_lin].into_iter().enumerate() {
             for (seg, was) in path.segments().zip(&fit) {
@@ -486,7 +496,18 @@ fn refine_probe() {
     sigmas.sort_by(|a, b| a.total_cmp(b));
     let q = |f: f64| sigmas[((sigmas.len() - 1) as f64 * f) as usize];
     eprintln!("{glyphs} glyphs; ramp width: 10% {:.2}, median {:.2}, 90% {:.2}", q(0.1), q(0.5), q(0.9));
-    eprintln!("refine takes {:.3} ms per glyph", 1000.0 * seconds / glyphs as f64);
+    let ms = 1000.0 / glyphs as f64;
+    eprintln!("refine takes {:.3} ms per glyph; the stages before it {:.3} ms", seconds * ms, traced * ms);
+    times.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let slow = times[times.len() * 99 / 100];
+    eprintln!("99th percentile {:.2} ms ({} px, {} points)", slow.1 * 1000.0, slow.0, slow.2);
+    times.sort_by_key(|t| t.0);
+    let big = &times[times.len() - times.len() / 20..];
+    let mean = |f: &dyn Fn(&(usize, f64, usize)) -> f64| big.iter().map(f).sum::<f64>() / big.len() as f64;
+    eprintln!("largest 5% of crops: {:.0} px, {:.0} points, {:.2} ms", mean(&|t| t.0 as f64), mean(&|t| t.2 as f64), mean(&|t| t.1 * 1000.0));
+    moves.sort_by(|a, b| a.total_cmp(b));
+    let m = |f: f64| moves[((moves.len() - 1) as f64 * f) as usize];
+    eprintln!("points moved: median {:.2} px, 90% {:.2}, 99% {:.2}, most {:.2}", m(0.5), m(0.9), m(0.99), m(1.0));
     eprintln!("mean outward shift of the outline: {:+.4} px", shift / glyphs as f64);
     eprintln!("where long axis-aligned lines sit in their pixel (tenths; 0 = boundary, 5 = centre):");
     for (name, h) in ["fit", "raw scan", "target"].iter().zip(hist) {

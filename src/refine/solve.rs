@@ -123,32 +123,45 @@ impl<'a> Solver<'a> {
         opts: &RefineOptions,
     ) -> Self {
         let (width, height) = (img.width, img.height);
+        // The accumulation counts ink to the right of an edge that runs
+        // down the image, so an outline whose shoelace area is positive
+        // (as `contour` winds outer boundaries) accumulates negative.
+        let area: f64 = contours.iter().map(Contour::polygon_area).sum();
+        let sign = if area > 0.0 { -1.0 } else { 1.0 };
         let mut win = Window::new();
         win.place(0, 0, width, height);
         for sub in subs {
             match sub {
-                Sub::Model(i) => (0..contours[*i].len()).for_each(|s| win.seg(&contours[*i].seg(s), 1.0)),
-                Sub::Kept(els) => kept_segs(els, |s| win.seg(&s, 1.0)),
+                Sub::Model(i) => (0..contours[*i].len()).for_each(|s| win.seg(&contours[*i].seg(s), sign)),
+                Sub::Kept(els) => kept_segs(els, |s| win.seg(&s, sign)),
             }
         }
         let mut cov = vec![0.0f32; width * height];
+        // The pixels the outline crosses, for measuring the ramp.
+        let mut edge = Vec::new();
         let mut total = 0.0;
-        let mut inked = Vec::new();
         win.drain(width, |i, v| {
             cov[i] = v as f32;
             total += v;
-            inked.push(i);
-        });
-        let sign = if total < 0.0 { -1.0 } else { 1.0 };
-        // The pixels the outline crosses, for measuring the ramp.
-        let mut edge = Vec::new();
-        for i in inked {
-            cov[i] *= sign as f32;
-            if cov[i] > 0.1 && cov[i] < 0.9 {
+            if v > 0.1 && v < 0.9 {
                 edge.push(i);
             }
-        }
-        let target = Target::new(img, mask, level, opts.blur, &edge);
+        });
+        // Should the polygons have misjudged the winding (an outline that is
+        // mostly handles), turn the coverage over.
+        let sign = if total < 0.0 {
+            edge.clear();
+            for (i, v) in cov.iter_mut().enumerate() {
+                *v = -*v;
+                if *v > 0.1 && *v < 0.9 {
+                    edge.push(i);
+                }
+            }
+            -sign
+        } else {
+            sign
+        };
+        let target = Target::new(img, mask, level, opts.ramp_sigma, &edge);
         Solver {
             contours,
             width,
