@@ -118,25 +118,11 @@ pub(super) fn solve_handles(
     if n < 2 + k.div_ceil(2) {
         return None; // fewer equations than unknowns
     }
-    let mut a = [[0.0; 4]; 4];
-    let mut b = [0.0; 4];
-    for i in 1..n - 1 {
-        let t = u[i];
-        let m = 1.0 - t;
-        let (b0, b1, b2, b3) = (m * m * m, 3.0 * m * m * t, 3.0 * m * t * t, t * t * t);
-        let fixed = p0.to_vec2() * (b0 + b1) + p3.to_vec2() * (b2 + b3);
-        let resid = pts[i].to_vec2() - fixed;
-        let mut v = [Vec2::ZERO; 4];
-        for c in 0..k {
-            v[c] = cols[c].0 * if cols[c].1 { b1 } else { b2 };
-        }
-        for r in 0..k {
-            for c in 0..k {
-                a[r][c] += v[r].dot(v[c]);
-            }
-            b[r] += v[r].dot(resid);
-        }
-    }
+    let (a, b) = match k {
+        2 => normal_equations::<2>(pts, u, &cols),
+        3 => normal_equations::<3>(pts, u, &cols),
+        _ => normal_equations::<4>(pts, u, &cols),
+    };
     let z = solve(a, b, k)?;
     let h1 = match t1 {
         Some(t) => {
@@ -159,6 +145,40 @@ pub(super) fn solve_handles(
     Some(Cubic { p: [p0, p0 + h1, p3 + h2, p3] })
 }
 
+/// The normal equations of `solve_handles` for `K` unknowns. (`K` is a
+/// constant so that the sums over the unknowns compile to straight code.)
+fn normal_equations<const K: usize>(pts: &[Point], u: &[f64], cols: &[(Vec2, bool); 4]) -> ([[f64; 4]; 4], [f64; 4]) {
+    let n = pts.len();
+    let (p0, p3) = (pts[0], pts[n - 1]);
+    let mut a = [[0.0; 4]; 4];
+    let mut b = [0.0; 4];
+    for i in 1..n - 1 {
+        let t = u[i];
+        let m = 1.0 - t;
+        let (b0, b1, b2, b3) = (m * m * m, 3.0 * m * m * t, 3.0 * m * t * t, t * t * t);
+        let fixed = p0.to_vec2() * (b0 + b1) + p3.to_vec2() * (b2 + b3);
+        let resid = pts[i].to_vec2() - fixed;
+        let mut v = [Vec2::ZERO; K];
+        for c in 0..K {
+            v[c] = cols[c].0 * if cols[c].1 { b1 } else { b2 };
+        }
+        // The matrix is symmetric, and `v[r] . v[c]` is `v[c] . v[r]` to the
+        // last bit: the upper half is summed and the lower half copied.
+        for r in 0..K {
+            for c in r..K {
+                a[r][c] += v[r].dot(v[c]);
+            }
+            b[r] += v[r].dot(resid);
+        }
+    }
+    for r in 0..K {
+        for c in 0..r {
+            a[r][c] = a[c][r];
+        }
+    }
+    (a, b)
+}
+
 /// A free handle must have a sane length and must not point away from the
 /// other end of the segment along the chord (unless the chord is negligible).
 pub(super) fn clamp_free_handle(h: Vec2, toward: Vec2, len: f64) -> Option<Vec2> {
@@ -173,11 +193,13 @@ pub(super) fn clamp_free_handle(h: Vec2, toward: Vec2, len: f64) -> Option<Vec2>
 }
 
 /// Largest distance from a point to the curve at its parameter, and the
-/// index of that point.
-pub(super) fn max_error(pts: &[Point], cubic: &Cubic, u: &[f64]) -> (f64, usize) {
+/// index of that point. The curve at every point's parameter is left in `on`
+/// for `reparameterise`, which starts from the same thing.
+pub(super) fn max_error(pts: &[Point], cubic: &Cubic, u: &[f64], on: &mut [Point]) -> (f64, usize) {
     let (mut worst, mut at) = (0.0, pts.len() / 2);
     for i in 1..pts.len() - 1 {
-        let d = cubic.eval(u[i]).distance_squared(pts[i]);
+        on[i] = cubic.eval(u[i]);
+        let d = on[i].distance_squared(pts[i]);
         if d > worst {
             worst = d;
             at = i;
@@ -187,11 +209,11 @@ pub(super) fn max_error(pts: &[Point], cubic: &Cubic, u: &[f64]) -> (f64, usize)
 }
 
 /// One Newton step per point towards the parameter of the nearest point on
-/// the curve.
-pub(super) fn reparameterise(pts: &[Point], cubic: &Cubic, u: &mut [f64]) {
+/// the curve. `on` is the curve at every `u`, as `max_error` left it.
+pub(super) fn reparameterise(pts: &[Point], cubic: &Cubic, u: &mut [f64], on: &[Point]) {
     for i in 1..pts.len() - 1 {
         let t = u[i];
-        let d = cubic.eval(t) - pts[i];
+        let d = on[i] - pts[i];
         let (d1, d2) = (cubic.deriv(t), cubic.deriv2(t));
         let denom = d1.dot(d1) + d.dot(d2);
         if denom.abs() > 1e-12 {
@@ -206,13 +228,13 @@ pub(super) fn fit_one(tol: f64, w: f64, pts: &[Point], t1: Option<Vec2>, t2: Opt
     let cum = cumulative(pts);
     let len = cum[n - 1];
     let mut u: Vec<f64> = cum.iter().map(|s| s / len).collect();
-    
+    let mut on = vec![Point::ZERO; n];
     let mut best: Option<Trial> = None;
     let mut stalled = 0;
     for round in 0..=REPARAM_ROUNDS {
         let cubic = solve_handles(pts, &u, t1, t2, len)
             .unwrap_or_else(|| guess_handles(w, pts, &cum, t1, t2));
-        let (err, worst) = max_error(pts, &cubic, &u);
+        let (err, worst) = max_error(pts, &cubic, &u, &mut on);
         // Carry on past "good enough": a few more rounds make a fit that
         // passes into a fit that is right. Stop when it is hopeless or
         // when reparameterising has stopped paying.
@@ -226,7 +248,7 @@ pub(super) fn fit_one(tol: f64, w: f64, pts: &[Point], t1: Option<Vec2>, t2: Opt
         if err > HOPELESS * tol.max(0.01 * len) || stalled >= 2 || round == REPARAM_ROUNDS {
             break;
         }
-        reparameterise(pts, &cubic, &mut u);
+        reparameterise(pts, &cubic, &mut u, &on);
     }
     best.expect("at least one round ran")
 }
