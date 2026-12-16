@@ -3,7 +3,7 @@
 //! Stages, each in its own module:
 //!   gray     load a scan crop as an ink field (0 = paper, 1 = ink)
 //!   contour  sub-pixel iso-contours of the ink field (closed polylines)
-//!   fit      polylines -> cubic Beziers that follow type conventions
+//!   fit      polylines -> lines and cubic Beziers that follow type conventions
 //!   raster   exact-area coverage rendering of an outline (for scoring)
 //!   eval     score outlines against the scan; run a corpus
 //!   potrace  the control trace: run the potrace binary, parse its SVG
@@ -48,14 +48,13 @@ pub struct Trace {
 /// neighbouring letter poking into the crop, a speck) are dropped.
 pub fn trace_glyph(img: &gray::Gray, mask: Option<&gray::Gray>, opts: &TraceOptions) -> Trace {
     let contours = contour::trace(img, &opts.contour);
+    // The contours are fitted together: the size of the whole glyph sets the
+    // tolerances (`fit::FitOptions::scale`), not the size of each contour.
+    let kept: Vec<Polyline> =
+        contours.polylines.into_iter().filter(|poly| mask.is_none_or(|m| mostly_inside(poly, m))).collect();
     let mut path = BezPath::new();
-    for poly in &contours.polylines {
-        if let Some(m) = mask {
-            if !mostly_inside(poly, m) {
-                continue;
-            }
-        }
-        for el in fit::fit(poly, &opts.fit).elements() {
+    for sub in fit::fit_glyph(&kept, &opts.fit) {
+        for el in sub.elements() {
             path.push(*el);
         }
     }

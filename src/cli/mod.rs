@@ -12,7 +12,7 @@ use clap::{ArgAction, Args, CommandFactory, Parser, Subcommand};
 use std::path::PathBuf;
 
 use error::{Class, CliError};
-use glyph_tracer::TraceOptions;
+use glyph_tracer::{TraceOptions, fit};
 use ui::Ui;
 
 const STYLES: Styles = Styles::plain()
@@ -123,8 +123,8 @@ pub struct Tuning {
     level: Option<f32>,
 
     /// Draw a straight line where the edge stays within this many pixels of one
-    #[arg(long, value_name = "NUMBER", default_value_t = TraceOptions::default().fit.line_tolerance)]
-    line_tolerance: f64,
+    #[arg(long, value_name = "NUMBER", help = line_tolerance_help())]
+    line_tolerance: Option<f64>,
 
     /// Drop shapes smaller than this many square pixels
     #[arg(long, value_name = "NUMBER", default_value_t = TraceOptions::default().contour.min_area)]
@@ -135,8 +135,26 @@ pub struct Tuning {
     no_extrema: bool,
 
     /// Keep the outline within this many pixels of the scan's edge
-    #[arg(long, value_name = "NUMBER", default_value_t = TraceOptions::default().fit.tolerance)]
-    tolerance: f64,
+    #[arg(long, value_name = "NUMBER", help = tolerance_help())]
+    tolerance: Option<f64>,
+}
+
+/// The automatic tolerances are worked out per letter, so their help text
+/// states the rule, generated from the constants so it can't go stale.
+fn tolerance_help() -> String {
+    format!(
+        "Keep the outline within this many pixels of the scan's edge [default: {}% of the letter's size, from {} to {}]",
+        fit::TOLERANCE_PER_SIZE * 100.0,
+        fit::TOLERANCE_MIN,
+        fit::TOLERANCE_MAX
+    )
+}
+
+fn line_tolerance_help() -> String {
+    format!(
+        "Draw a straight line where the edge stays within this many pixels of one [default: {} of --tolerance]",
+        fit::LINE_TOLERANCE_RATIO
+    )
 }
 
 impl Tuning {
@@ -158,9 +176,13 @@ impl Tuning {
         if let Some(l) = self.level {
             check(l > 0.0 && l < 1.0, "--level", l.to_string(), "between 0 and 1");
         }
-        check(self.line_tolerance >= 0.0, "--line-tolerance", self.line_tolerance.to_string(), "0 or more");
+        if let Some(t) = self.line_tolerance {
+            check(t >= 0.0, "--line-tolerance", t.to_string(), "0 or more");
+        }
         check(self.min_area >= 0.0, "--min-area", self.min_area.to_string(), "0 or more");
-        check(self.tolerance > 0.0, "--tolerance", self.tolerance.to_string(), "more than 0");
+        if let Some(t) = self.tolerance {
+            check(t > 0.0, "--tolerance", t.to_string(), "more than 0");
+        }
         if !issues.is_empty() {
             let n = issues.len();
             let mut err = CliError::usage(
