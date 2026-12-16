@@ -8,7 +8,7 @@
 //!
 //! Stages, each in its own module: `gray` loads a scan crop as an ink field,
 //! `contour` finds its sub-pixel edge, `fit` draws that edge as lines and
-//! cubics, `svg` writes it. `raster`, `potrace` and `eval` score outlines
+//! cubics, `refine` adjusts those against the scan's gray values, `svg` writes it. `raster`, `potrace` and `eval` score outlines
 //! against the scan, and `figure` draws the scan and both tracers side by side.
 //!
 //! # Example
@@ -70,6 +70,7 @@ pub mod fit;
 pub mod gray;
 pub mod potrace;
 pub mod raster;
+pub mod refine;
 pub mod svg;
 
 /// The geometry crate the outlines are made of, re-exported so a caller can
@@ -90,6 +91,7 @@ pub struct TraceOptions {
     pub contour: contour::ContourOptions,
     /// How the edge is drawn: tolerances, corners and points at extrema.
     pub fit: fit::FitOptions,
+    pub refine: refine::RefineOptions,
 }
 
 /// What [`trace_glyph`] returns: the outline and the level it was taken at.
@@ -122,6 +124,7 @@ pub fn trace_glyph(img: &gray::Gray, mask: Option<&gray::Gray>, opts: &TraceOpti
             path.push(*el);
         }
     }
+    let path = refine::refine(&path, img, mask, contours.level, &opts.refine);
     Trace { level: contours.level, path }
 }
 

@@ -83,3 +83,40 @@ from a corner or line end.
 Speed: the release profile changed to fat LTO and one codegen unit in
 `cb8c7ca` (about 9% faster by itself), so timings before and after it are not
 comparable. After it and these rounds: 1.57 to 1.62 ms per glyph.
+
+## Eval change: scan_error (2026-12-16)
+
+Reflection found a grader error. `gray_mae` compares 1 px coverage with a
+scan whose edges ramp over 2 to 3 px, so it rewards moving straight edges
+toward pixel centres (details in `agent_docs/eval.md`). A refine stage that
+minimised it snapped stems to the grid and scored 0.0760, below the unfitted
+contour's 0.0762, which had been taken for the ceiling. `scan_error` blurs
+the rendering to the scan's measured width first. It is now the first
+group-1 stat; `closer` is computed on it. The change was applied by rule to
+both sets and both were re-baselined: `hillclimb/base2.csv` is the tree
+after rounds 1 and 2, without refine.
+
+| set | scan error | potrace | closer (scan) | edge error | points |
+| --- | --- | --- | --- | --- | --- |
+| train | 0.0384 | 0.0440 | 88.8% | 0.0808 | 25.58 |
+| test | 0.0389 | 0.0447 | 93.9% | 0.0749 | 22.18 |
+
+## Rounds after the eval change
+
+| # | hypothesis | commit | train | test | kept |
+| --- | --- | --- | --- | --- | --- |
+| 6 | Refine: with the structure fixed, moving points and handle lengths to match the scan (ramp-corrected, so no grid snapping) recovers what the polyline fit gave away | `fbea4ab` | scan error -0.0027 [-0.0028, -0.0027]; closer +9.9 pts to 98.6%; points identical; H/V +0.005; abs bias +0.0009 (worse, group 2) | scan error -0.0020 [-0.0022, -0.0018], better in every bucket; closer +5.0 pts to 98.9%; extrema +0.007; abs bias +0.0021 (worse, group 2) | kept |
+
+Round 6 notes. The bias moves because refine lands on the unblurred level,
+which the contour's 0.6 px blur had eroded by about 0.008 px. Refine could
+not hold ink running off the crop: fixed by bounding every point to the crop
+(stretched to hold where fit left it). No face is behind potrace on scan
+error. Speed with refine: about 2.0 ms per glyph on a loaded machine;
+refine itself is about 0.4 ms.
+
+| 7 | With refine recovering closeness, the tolerance ceiling can go from 0.8 px to 1.0 or 1.25 and save points for free | none (a setting, `--tolerance`) | at 1.0: points -1.66 but scan error +0.0012 [+0.0011, +0.0013] and closer -4.7 pts, worse in every bucket; at 1.25: points -2.47, scan error +0.0024, closer -13.7 pts; over 300 px closer falls to 82% and 65% | not run | rejected |
+
+Round 7 notes. On edge error (the biased measure) tolerance 1.0 with refine
+had looked free. On scan error it is not: every loosening costs closeness in
+every size bucket. The 0.8 px ceiling stays. Points have to come from better
+structure, not a looser fit.
