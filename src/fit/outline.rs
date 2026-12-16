@@ -33,6 +33,9 @@ const KNOT_SLACK: f64 = 0.5;
 const EXTREMUM_END_T: f64 = 0.018;
 const BULGE: f64 = 0.45;
 const EXTREMUM_NEAR_T: f64 = 0.002;
+/// An extremum this close to a corner is marked by the corner's handle
+/// instead of a knot of its own, where the curve allows (`extrema_at_corners`).
+const CORNER_EXTREMUM: f64 = 3.0;
 /// `merge` looks at stretches of up to this many knots.
 const MERGE_SPAN: usize = 3;
 /// A stretch is nearly straight when every segment of it runs within this
@@ -224,6 +227,9 @@ impl Fitter<'_> {
             nodes = self.split_extrema(nodes);
         }
         self.merge(&mut nodes);
+        if self.opts.extrema {
+            self.extrema_at_corners(&mut nodes);
+        }
         Some(nodes)
     }
 
@@ -712,6 +718,63 @@ impl Fitter<'_> {
         out.push(prev);
         out.push(Node { knot: ka, shape: Shape::Line });
         Some(out)
+    }
+
+    /// A curve that leaves a corner heading almost straight up, down or
+    /// across reaches its extremum a pixel or two on, and gets a knot there.
+    /// Drawn by hand the corner's handle would simply be vertical or
+    /// horizontal: the curve is fitted again from the corner to the knot
+    /// after the extremum with that as its direction at the corner, and if it
+    /// holds the invariant, is as close to the polyline as what was there
+    /// and has no extremum left inside, the knot goes.
+    fn extrema_at_corners(&self, nodes: &mut Vec<Node>) {
+        let tol = self.opts.tolerance;
+        let mut k = 0;
+        while k < nodes.len() && nodes.len() >= 4 {
+            let len = nodes.len();
+            let (e, prev, next) = (nodes[k], nodes[(k + len - 1) % len], nodes[(k + 1) % len]);
+            let near = |c: &Knot| c.kind == KnotKind::Corner && c.pos.distance(e.knot.pos) < CORNER_EXTREMUM;
+            let cubic = |s: &Shape| matches!(s, Shape::Cubic(..));
+            let fits = |from: &Knot, to: &Knot, t1: Option<Vec2>, t2: Option<Vec2>| {
+                let b = self.span(from, to);
+                let pts = self.points(from, to, b);
+                if pts.len() < 3 {
+                    return None;
+                }
+                let trial = fit_one(tol, self.w, &pts, t1, t2);
+                let shape = self.accept(&trial, from, to, b)?;
+                // No further from the polyline than the two curves it
+                // replaces: a tangent forced on a corner that does not have
+                // it costs more on the scan than the knot is worth.
+                let (mut was, mut count) = (0.0, 0usize);
+                for (a, z) in [(&prev, &e.knot), (&e, &next.knot)] {
+                    let q = self.points(&a.knot, z, self.span(&a.knot, z));
+                    was += sum_sq(&q, &as_cubic(&a.shape, a.knot.pos, z.pos));
+                    count += q.len();
+                }
+                (sum_sq(&pts, &trial.0) * count as f64 <= was * pts.len() as f64
+                    && interior_extrema(&trial.0, (false, false)).is_empty())
+                    .then_some(shape)
+            };
+            if e.knot.kind == KnotKind::Extremum && cubic(&e.shape) && cubic(&prev.shape) {
+                // The corner before it, or the corner after it.
+                if near(&prev.knot)
+                    && let Some(shape) = fits(&prev.knot, &next.knot, e.knot.tan, next.knot.tan)
+                {
+                    nodes[(k + len - 1) % len].shape = shape;
+                    nodes.remove(k);
+                    continue;
+                }
+                if near(&next.knot)
+                    && let Some(shape) = fits(&prev.knot, &next.knot, prev.knot.tan, e.knot.tan)
+                {
+                    nodes[(k + len - 1) % len].shape = shape;
+                    nodes.remove(k);
+                    continue;
+                }
+            }
+            k += 1;
+        }
     }
 
     /// One step of `merge`: the list with knots `k .. k+r-1` taken out, if
