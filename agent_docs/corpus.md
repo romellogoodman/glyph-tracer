@@ -59,7 +59,7 @@ the script's inline metadata. Other flags: `--faces a,b,c`, `--pad 8`,
   foundry cuts. Then potrace runs on `mask.png`.
 - **The set.** `scripts/corpus-faces.txt`: 29 faces, 1462 glyphs, 35 leaves
   from 17 specimen books (1889-1930, scans at 300-600 ppi). Cap heights run
-  from 115 px to 984 px. Each line of the file says why the face is in.
+  from 117 px to 984 px. Each line of the file says why the face is in.
 - **Cost.** 14 MB downloaded, one request at a time; about 6 minutes for a
   first build, most of it the foundry's pure-Python flood fill. On disk: 51 MB
   (38 MB of glyphs, 13 MB of cached leaves).
@@ -82,5 +82,7 @@ the script's inline metadata. Other flags: `--faces a,b,c`, `--pad 8`,
   mix two sizes: in `clarendon-condensed-atf1900` and the 24pt line of
   `antique-cleveland1895` capitals are 0.63-1.17 of `cap_px`. Elsewhere 684 of
   714 capitals are within 5 % of it.
-- Labels were read by models and a few are wrong (`wood-627-class-o/M_.ten`
-  is a W). The outline is still a fair test; the letter name is not.
+- Labels were read by models and are not all checked: trust the outline, not
+  the letter name. The whole set was looked over once as contact sheets; the
+  ATF 1923 book was left out because its manifest boxes span stacked lines
+  (see the note at the end of `scripts/corpus-faces.txt`).
