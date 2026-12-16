@@ -1170,3 +1170,67 @@ fn a_sharpened_corner_has_its_room_as_far_as_the_apex() {
     // Without the allowance the same line does not hold.
     assert!(!fitter.holds(&Shape::Line, &Knot { bonus: 0.0, ..ka }, &kb, 100));
 }
+
+/// A tool for reading the corpus: one line per segment shorter than 2 px on
+/// the faces that are not held out (`hillclimb/split.txt`), with the kinds of
+/// the knots at its ends and the shapes around it.
+/// `GLYPH_TRACER_CORPUS=corpus cargo test --release survey_short -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn survey_short() {
+    let Ok(root) = std::env::var("GLYPH_TRACER_CORPUS") else { return };
+    let root = std::path::Path::new(&root);
+    let split = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/hillclimb/split.txt")).expect("split.txt");
+    let held: Vec<&str> = split.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
+    let index = std::fs::read_to_string(root.join("index.csv")).expect("index.csv");
+    let opts = crate::TraceOptions::default();
+    for line in index.lines().skip(1) {
+        let cols: Vec<&str> = line.split(',').collect();
+        let (face, dir) = (cols[0], cols[2]);
+        if held.contains(&face) {
+            continue;
+        }
+        let Ok(gray) = crate::gray::Gray::load(&root.join(dir).join("gray.png")) else { continue };
+        let Ok(mask) = crate::gray::Gray::load(&root.join(dir).join("mask.png")) else { continue };
+        let found = crate::contour::trace(&gray, &opts.contour);
+        let kept: Vec<Vec<Point>> = found.polylines.into_iter().filter(|p| crate::mostly_inside(p, &mask)).collect();
+        let scale = opts.fit.scale(glyph_size(&kept));
+        let cleaned: Vec<Vec<Point>> = kept.iter().map(|c| clean(c)).collect();
+        let near = geom::Neighbours::new(&cleaned);
+        for (id, pts) in cleaned.iter().enumerate() {
+            if pts.len() < 3 {
+                continue;
+            }
+            let fitter = Fitter::new(pts, &scale, &near, id);
+            let Some(nodes) = fitter.run() else { continue };
+            let len = nodes.len();
+            let name = |s: &outline::Shape| if matches!(s, outline::Shape::Line) { "L" } else { "C" };
+            for k in 0..len {
+                let (a, b) = (&nodes[k], &nodes[(k + 1) % len]);
+                let d = a.knot.pos.distance(b.knot.pos);
+                if d >= 2.0 {
+                    continue;
+                }
+                let prev = &nodes[(k + len - 1) % len];
+                eprintln!(
+                    "SHORT\t{dir}\t{id}\t{:?}\t{:?}\t{}{}{}\t{d:.2}\t{:.1},{:.1}\tthin {:.2}",
+                    a.knot.kind,
+                    b.knot.kind,
+                    name(&prev.shape),
+                    name(&a.shape),
+                    name(&b.shape),
+                    a.knot.pos.x,
+                    a.knot.pos.y,
+                    fitter.vtol[a.knot.i % fitter.ring.n],
+                );
+                // The extremum's overshoot past the other knot, along its axis.
+                let (e, o) = if a.knot.kind == outline::KnotKind::Extremum { (a, b) } else { (b, a) };
+                if let (outline::KnotKind::Extremum, Some(t)) = (e.knot.kind, e.knot.tan) {
+                    let over = if t.x.abs() > 0.5 { (e.knot.pos.y - o.knot.pos.y).abs() } else { (e.knot.pos.x - o.knot.pos.x).abs() };
+                    let apex = fitter.ring.p[o.knot.i % fitter.ring.n];
+                    eprintln!("OVER\t{dir}\t{:?}\t{d:.2}\t{over:.3}\tbonus {:.2}\tmoved {:.2}", o.knot.kind, o.knot.bonus, o.knot.pos.distance(apex));
+                }
+            }
+        }
+    }
+}
