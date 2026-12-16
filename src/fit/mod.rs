@@ -67,7 +67,12 @@
 //!    or corner the curve leaves already heading that way.
 //! 6. **Merge** (`merge`): up to three knots in a row that are neither
 //!    corners nor line ends are taken out when one cubic across them holds
-//!    the invariant and, cut at its own extrema, leaves fewer points.
+//!    the invariant and, cut at its own extrema, leaves fewer points. A
+//!    nearly straight stretch, lines included, becomes one line (the curves
+//!    beyond its ends are refitted to arrive in its direction) or one cubic
+//!    when that also fits the polyline about as well as what it replaces:
+//!    this joins the pieces of a rippled stem and takes in the sliver of
+//!    curve between a line's end and an extremum a few pixels on.
 //!
 //! # What the result guarantees
 //!

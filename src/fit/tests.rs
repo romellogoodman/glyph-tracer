@@ -809,7 +809,9 @@ fn a_bump_on_a_straight_edge_keeps_the_edge_straight() {
         let poly = sample(&fine, noise, 23);
         let (path, lines, cubics, dev) = run(&format!("bump on edge noise {noise}"), &poly);
         assert_eq!(lines, 5);
-        assert!((1..=4).contains(&cubics), "{cubics} cubics");
+        // The blob itself, and no sliver of curve left where a line ends a
+        // few pixels short of it (`merge` takes those into the line).
+        assert!((1..=3).contains(&cubics), "{cubics} cubics");
         assert!(dev <= 0.35, "deviation {dev}");
         let top: Vec<kurbo::Line> = segs(&path)
             .into_iter()
