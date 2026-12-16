@@ -26,6 +26,9 @@ def col(name):
     return lambda g, p: float(g[name]) if g.get(name) not in (None, "") else None
 
 STATS = [
+    ("scan_error", col("scan_error"), "lower"),
+    ("scan_rmse", col("scan_rmse"), "lower"),
+    ("closer_scan", lambda g, p: 1.0 if float(g["scan_error"]) < float(p["scan_error"]) else 0.0, "higher"),
     ("edge_error", col("gray_mae"), "lower"),
     ("edge_tight", col("edge_tight"), "lower"),
     ("edge_rmse", col("gray_rmse"), "lower"),
@@ -95,7 +98,7 @@ def report(path, which, base):
     fails = sum(1 for e in cur.values() if e.get("glyph-tracer", {}).get("status") != "ok")
     faces = len({k[0] for k in cur})
     print(f"{which}: {len(cur)} glyphs, {faces} faces, {fails} glyph-tracer failures")
-    pot = {"edge_error": "gray_mae", "edge_tight": "edge_tight", "edge_rmse": "gray_rmse", "points": "nodes",
+    pot = {"scan_error": "scan_error", "scan_rmse": "scan_rmse", "edge_error": "gray_mae", "edge_tight": "edge_tight", "edge_rmse": "gray_rmse", "points": "nodes",
            "short_segments": "short_segments", "extrema": "extrema_on_curve", "hv_handles": "hv_handles"}
     head = f"{'stat':15s}{'bucket':9s}{'glyph-tracer':>13s}{'potrace':>9s}"
     if old:
@@ -103,7 +106,7 @@ def report(path, which, base):
     print(head)
     for name, fn, better in STATS:
         for bname, keep in BUCKETS:
-            if bname != "all" and name not in ("edge_error", "edge_tight", "points", "closer", "extrema"):
+            if bname != "all" and name not in ("scan_error", "closer_scan", "edge_error", "points"):
                 continue
             v = values(cur, fn, keep)
             p = ""

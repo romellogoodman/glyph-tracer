@@ -27,6 +27,13 @@ pub struct Metrics {
     /// `gray_mae` over a band only [`TIGHT_RADIUS`] wide: the pixels the
     /// outline actually crosses, with less paper texture and ink mottle mixed in.
     pub edge_tight: f64,
+    /// The honest closeness measure: the outline's coverage blurred by the
+    /// scan's own edge blur ([`scan_sigma`]), against the scan, mean absolute
+    /// difference over the band. Unlike `gray_mae` it does not reward moving
+    /// a straight edge toward a pixel centre.
+    pub scan_error: f64,
+    /// Root mean square of the same difference.
+    pub scan_rmse: f64,
     pub contours: usize,
     /// On-curve points.
     pub nodes: usize,
@@ -80,6 +87,12 @@ pub fn score(path: &BezPath, gray: &Gray, mask: &Gray) -> Metrics {
     let span = (ink - paper).max(1e-3);
     let band = edge_band(mask, BAND_RADIUS);
     let whole = !band.iter().any(|&b| b);
+    // Coverage has a 1 px ramp; the scan's is wider. Blur the rendering to the
+    // scan's measured width before comparing, less the pixel's own share.
+    let sigma = scan_sigma(gray, mask);
+    let extra = (sigma * sigma - 1.0 / 12.0).max(0.0).sqrt() as f32;
+    let blurred = Gray { width: w, height: h, ink: cov.clone() }.blur(extra).ink;
+    let (mut scan_abs, mut scan_sq) = (0.0f64, 0.0f64);
     let tight = edge_band(mask, TIGHT_RADIUS);
     let (mut tight_n, mut tight_abs) = (0usize, 0.0f64);
     let (mut n, mut abs, mut sq, mut signed) = (0usize, 0.0f64, 0.0f64, 0.0f64);
@@ -93,6 +106,9 @@ pub fn score(path: &BezPath, gray: &Gray, mask: &Gray) -> Metrics {
         abs += d.abs();
         sq += d * d;
         signed += d;
+        let b = (blurred[i] - scan) as f64;
+        scan_abs += b.abs();
+        scan_sq += b * b;
         if whole || tight[i] {
             tight_n += 1;
             tight_abs += d.abs();
@@ -109,6 +125,8 @@ pub fn score(path: &BezPath, gray: &Gray, mask: &Gray) -> Metrics {
         gray_rmse: (sq / n).sqrt(),
         edge_bias: signed / n,
         edge_tight: tight_abs / tight_n.max(1) as f64,
+        scan_error: scan_abs / n,
+        scan_rmse: (scan_sq / n).sqrt(),
         short_segments: segs().filter(|s| (s.end() - s.start()).hypot() < SHORT_SEGMENT).count(),
         contours: contours.len(),
         nodes: segs().count(),
@@ -117,6 +135,42 @@ pub fn score(path: &BezPath, gray: &Gray, mask: &Gray) -> Metrics {
         extrema_on_curve: ext,
         hv_handles: hv,
     }
+}
+
+/// The width of the scan's edge ramp, as the sigma of the Gaussian that would
+/// blur a hard edge into it, in pixels. Measured from the scan alone: at
+/// pixels half way up the ramp next to the mask's edge, a blurred step's
+/// slope is 1 / (sigma * sqrt(2 pi)); the median slope gives sigma. Clamped
+/// to 0.4..2.5, and 1.0 when there is nothing to measure.
+pub fn scan_sigma(gray: &Gray, mask: &Gray) -> f64 {
+    let (w, h) = (gray.width as i64, gray.height as i64);
+    let (paper, ink) = gray.levels();
+    let span = (ink - paper).max(1e-3);
+    let s = |x: i64, y: i64| ((gray.get(x.clamp(0, w - 1), y.clamp(0, h - 1)) - paper) / span).clamp(0.0, 1.0) as f64;
+    let near = edge_band(mask, 1.0);
+    let mut slopes: Vec<f64> = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            if !near[(y * w + x) as usize] {
+                continue;
+            }
+            let v = s(x, y);
+            if !(0.35..=0.65).contains(&v) {
+                continue;
+            }
+            let (gx, gy) = ((s(x + 1, y) - s(x - 1, y)) / 2.0, (s(x, y + 1) - s(x, y - 1)) / 2.0);
+            let g = gx.hypot(gy);
+            if g > 1e-3 {
+                slopes.push(g);
+            }
+        }
+    }
+    if slopes.len() < 8 {
+        return 1.0;
+    }
+    slopes.sort_by(|a, b| a.total_cmp(b));
+    let median = slopes[slopes.len() / 2];
+    (1.0 / (median * (2.0 * std::f64::consts::PI).sqrt())).clamp(0.4, 2.5)
 }
 
 /// Pixels whose centre is within `radius` of a boundary pixel of the mask.
@@ -638,6 +692,8 @@ fn write_csv(path: &Path, glyphs: &[GlyphResult]) -> Result<()> {
         "gray_rmse",
         "edge_bias",
         "edge_tight",
+        "scan_error",
+        "scan_rmse",
         "short_segments",
         "contours",
         "nodes",
@@ -661,6 +717,8 @@ fn write_csv(path: &Path, glyphs: &[GlyphResult]) -> Result<()> {
                     num(m.gray_rmse),
                     num(m.edge_bias),
                     num(m.edge_tight),
+                    num(m.scan_error),
+                    num(m.scan_rmse),
                     m.short_segments.to_string(),
                     m.contours.to_string(),
                     m.nodes.to_string(),
@@ -671,7 +729,7 @@ fn write_csv(path: &Path, glyphs: &[GlyphResult]) -> Result<()> {
                 ]),
                 None => {
                     rec.push("failed".to_string());
-                    rec.extend(std::iter::repeat_n(String::new(), 12));
+                    rec.extend(std::iter::repeat_n(String::new(), 14));
                 }
             }
             rec.push(o.ms.map(|v| format!("{v:.3}")).unwrap_or_default());
@@ -1155,7 +1213,7 @@ mod tests {
 
         let mut rows = csv::Reader::from_path(&csv).unwrap();
         let header = rows.headers().unwrap().clone();
-        assert_eq!(header.len(), 27);
+        assert_eq!(header.len(), 29);
         let records: Vec<csv::StringRecord> = rows.records().map(|r| r.unwrap()).collect();
         assert_eq!(records.len(), 6);
         let col = |name: &str| header.iter().position(|h| h == name).unwrap();

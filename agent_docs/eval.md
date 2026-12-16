@@ -75,6 +75,20 @@ cell empty.
   shape?), not the target.
 - `edge_bias` near 0 with a lower `gray_mae` is the goal: the right weight,
   in the right place.
+- `gray_mae` pulls axis-aligned edges toward pixel centres. Coverage ramps
+  over one pixel and the scan over two or three, so for a vertical edge the
+  score is best with the edge about 0.4 of its true distance from the centre
+  of the pixel it crosses, and worst with it on a pixel boundary even when
+  that is where the scan's edge is. Slanted and curved edges average this
+  out. Measured on the train faces: refining against the raw scan gains
+  three times as much `gray_mae` as refining against the ramp-corrected
+  target, and leaves 80% of long horizontal and vertical lines in the middle
+  four tenths of a pixel (`refine_probe` in `src/refine/tests.rs`). A stage
+  can win this number by snapping stems to the pixel grid; check the probe.
+- `edge_bias` has the same root: its zero is where coverage and scan have
+  equal sums over the band, which is the contour's iso-level only if the
+  ramp is symmetric. `refine` moves the outline about 0.01 px outward, onto
+  the unblurred iso-level, and `edge_bias` reads that as heavier.
 
 ## Output
 
@@ -99,3 +113,30 @@ rest by its `gray_mae`, worst first; at most 200 glyphs.
 they skip themselves, with a note on stderr, when it is missing.
 `eval::run_with` takes the tracer as an argument, which is how the tests run a
 corpus with a tracer that panics.
+
+## scan_error: the measure to read first
+
+`scan_error` renders the outline's coverage, blurs it by the scan's own edge
+blur, and takes the mean absolute difference from the scan over the 3 px
+band. `scan_rmse` is the root mean square of the same difference.
+
+It exists because `gray_mae` is biased. Coverage ramps over 1 px; a 400 ppi
+scan's edge ramps over 2 to 3 px. Against the raw scan, a straight
+horizontal or vertical edge scores best at about 0.4 of its true distance
+from the pixel centre, so `gray_mae` rewards an outline for snapping stems
+toward the pixel grid. A refine stage aimed at `gray_mae` did exactly that
+and scored below the unfitted contour. Blurring the rendering to the scan's
+width first removes the bias.
+
+The blur is measured from the scan alone (`eval::scan_sigma`): at pixels
+half way up the ramp beside the mask's edge, a blurred step's slope is
+1 / (sigma sqrt(2 pi)), and the median slope gives sigma. It is clamped to
+0.4 to 2.5 px. The pixel's own box filter (variance 1/12) is taken off
+before blurring the coverage. Both tracers are scored with the same sigma.
+
+`Closer` in the CLI table and `closer_scan` in `scripts/hillclimb.py` use
+`scan_error`. `gray_mae` and `edge_tight` are kept for continuity.
+
+A Gaussian is an assumption: real ramps here are a little slower on the ink
+side. And a synthetic image with no blur clamps at 0.4 px, so `scan_error`
+on test fixtures is not meaningful.

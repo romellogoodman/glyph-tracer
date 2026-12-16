@@ -638,8 +638,8 @@ fn tiny_corpus(name: &str) -> PathBuf {
     dir
 }
 
-const EVAL_HEADER: [&str; 11] =
-    ["Size", "Tracer", "Glyphs", "Edge Error", "Edge RMSE", "Edge Bias", "Mask IoU", "Points", "Extrema", "H/V Handles", "Closer"];
+const EVAL_HEADER: [&str; 12] =
+    ["Size", "Tracer", "Glyphs", "Scan Error", "Edge Error", "Edge RMSE", "Edge Bias", "Mask IoU", "Points", "Extrema", "H/V Handles", "Closer"];
 
 #[test]
 fn eval_prints_a_tab_separated_table_on_stdout() {
@@ -672,9 +672,10 @@ fn eval_prints_a_tab_separated_table_on_stdout() {
         }
     }
     for r in &rows[1..] {
-        assert!(r[3].parse::<f64>().unwrap() < 0.1, "edge error {r:?}");
-        assert!(r[6].parse::<f64>().unwrap() > 0.97, "mask IoU {r:?}");
-        assert!(r[10].ends_with('%'));
+        assert!(r[3].parse::<f64>().unwrap() < 0.1, "scan error {r:?}");
+        assert!(r[4].parse::<f64>().unwrap() < 0.1, "edge error {r:?}");
+        assert!(r[7].parse::<f64>().unwrap() > 0.97, "mask IoU {r:?}");
+        assert!(r[11].ends_with('%'));
     }
     assert!(!has_ansi(&o.stdout));
 
@@ -733,7 +734,7 @@ fn eval_json_is_one_document() {
         let mut keys: Vec<&str> = line.as_object().unwrap().keys().map(String::as_str).collect();
         keys.sort();
         // camelCase, as the rules say.
-        assert_eq!(keys, ["closer", "edgeBias", "edgeError", "edgeRmse", "engine", "extrema", "glyphs", "hvHandles", "maskIou", "nodes", "size"]);
+        assert_eq!(keys, ["closer", "edgeBias", "edgeError", "edgeRmse", "engine", "extrema", "glyphs", "hvHandles", "maskIou", "nodes", "scanError", "size"]);
     }
     assert_eq!(summary[0]["engine"], "glyph-tracer");
     assert_eq!(summary[1]["engine"], "potrace");

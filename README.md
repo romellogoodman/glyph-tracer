@@ -71,19 +71,20 @@ specimen books printed between 1889 and 1930: sans, old-style, modern, slab,
 blackletter, script and wood type, from 30 pt to wood-type sizes.
 `scripts/corpus.py` rebuilds it from the Internet Archive.
 
-Edge error is the mean difference between the outline's coverage and the
-scan's gray values in a band around the letter's edge. Lower is closer.
+Scan error is how far the outline is from the page: the outline is rendered,
+blurred as much as the scanner blurred the page, and compared with the scan's
+gray values in a band around the letter's edge. Lower is closer.
 
-| | Edge error | Points per letter | Extremes with a point | Closer to the scan |
+| | Scan error | Points per letter | Extremes with a point | Closer to the scan |
 | --- | --- | --- | --- | --- |
-| glyph-tracer | 0.0795 | 25.6 | 96% | 87% of letters |
-| potrace | 0.0831 | 35.1 | 20% | 13% of letters |
+| glyph-tracer | 0.0360 | 24.7 | 96% | 99% of letters |
+| potrace | 0.0442 | 35.1 | 20% | 1% of letters |
 
-So far: closer to the page than potrace with about a quarter fewer points,
-for every face in the corpus. More than half of the edge error is paper
-texture and ink mottle that no outline can change, so the gap looks smaller
-than it is. The curve fitting was tuned on 21 of the faces; on the 8 held
-out it did the same or better, except that 94% of extremes got a point.
+So far: 19% closer to the page than potrace with 30% fewer points, and ahead
+for every face in the corpus. The tracer is tuned on 21 of the faces and
+checked on the 8 held out, where it does as well: scan error 0.0369 against
+potrace's 0.0447, closer on 99% of letters, 22.2 points against 33.5.
+`hillclimb/log.md` records every change that was tried, kept or thrown out.
 
 Still wrong:
 

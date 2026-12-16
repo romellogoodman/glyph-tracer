@@ -25,8 +25,8 @@ whose contract is in its doc comments; `src/lib.rs` lists them and fixes the
 coordinate system (image space, y down, pixel centers at +0.5).
 
 ```
-gray → contour → fit → svg          trace: scan crop to outline
-            raster, potrace → eval  scoring: both tracers against the scan
+gray → contour → fit → refine → svg   trace: scan crop to outline
+              raster, potrace → eval  scoring: both tracers against the scan
 ```
 
 - `src/lib.rs` — `trace_glyph`, the whole pipeline in one call.
