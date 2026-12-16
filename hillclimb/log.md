@@ -154,3 +154,25 @@ The fit has stalled: four rounds in a row bought nothing. What is left
 the edge well enough to extrapolate, true line-end slivers that only go away
 by giving up an extremum, and hairline faces where the thin-stroke cap holds
 the points.
+
+## Speed pass (output byte-identical)
+
+Merged in `2cf1d91`. Ten mechanical changes (a dense grid for neighbour
+lookups, a blur that vectorises, a cache of curve fits the merge pass asks for
+again, one counting pass for gray levels, and others; one commit each on the
+branch). Every outline is bit-for-bit what it was: the eval CSV matches the
+pre-merge one in all 2,924 rows outside `trace_ms`.
+
+Old and new binaries interleaved, single-threaded, best of 3, on a machine
+under heavy load (so read the ratio, not the absolute numbers):
+
+| | mean per glyph | 99th percentile |
+| --- | --- | --- |
+| before | 2.99 ms | 12.5 ms |
+| after | 1.70 ms | 6.9 ms |
+
+That is 43% less time. The speed agent measured 1.82 to 0.91 ms on a quieter
+machine before the last fit round went in. Also fixed: a huge `--tolerance`
+no longer hangs (`Neighbours::across` clamps its window to the grid).
+`cargo run --release --features stage-timing --example bench -- corpus/`
+prints time per stage. Refine is now the largest stage, about a third.
