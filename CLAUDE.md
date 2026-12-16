@@ -30,7 +30,7 @@ gray → contour → fit → svg          trace: scan crop to outline
 ```
 
 - `src/lib.rs` — `trace_glyph`, the whole pipeline in one call.
-- `src/cli/` — the CLI: `trace` (one crop) and `eval` (a corpus). The library never prints.
+- `src/cli/` — the CLI: `trace` (one crop), `compare` (a scan / potrace / glyph-tracer figure) and `eval` (a corpus). The library never prints.
 - `scripts/corpus.py` — builds the test corpus from a Phantom Foundry checkout.
 - `corpus/` — the test set. Not committed; rebuilt by the script.
 
