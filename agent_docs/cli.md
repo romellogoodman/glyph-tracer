@@ -13,6 +13,10 @@ All of it lives in `src/cli/`. The library (`src/*.rs`) never prints.
 - `error.rs` — `CliError`: one class, one stable `reason`, one exit code.
 - `trace.rs`, `eval.rs`, `compare.rs` — one file per command.
 
+`tests/cli.rs` holds every rule below as a test on the built binary: stdout,
+stderr and exit code apart, piped and on a pseudo-terminal. A change to what
+the CLI prints is a change to a test there.
+
 ## Rules that hold everywhere
 
 1. **stdout is the answer; everything else is stderr.** `trace` without
@@ -20,6 +24,8 @@ All of it lives in `src/cli/`. The library (`src/*.rs`) never prints.
    goes to stderr, and a stdout that isn't a terminal gets the bare output
    path. `eval` prints its table on stdout. `compare` follows `trace`: its
    SVG figure is the answer.
+   Write to stdout with `ui::answer`, never `print!`: a reader that has gone
+   away (`| head -1`) ends the run quietly with exit 0 instead of a panic.
 2. **`--json` is the only format switch.** It puts exactly one JSON document
    on stdout (pretty on a terminal, one line otherwise). On failure stdout
    stays empty and stderr gets one single-line error document with `status`,
@@ -30,6 +36,8 @@ All of it lives in `src/cli/`. The library (`src/*.rs`) never prints.
    **2** the command line was wrong. A partial `eval` (some glyphs failed)
    prints its table and exits 1.
 5. **Validate everything before any work** and report every bad option at once.
+   Numbers must be finite. A `<NUMBER>` option takes a negative value
+   (`--blur -1`), so the range check answers, not "unknown option -1".
 6. **Human output uses a two-column gutter.** Column 0 is `✓` (the one
    result), `!` (warning), `✗` (error) or a space; labels are 16 wide; values
    start at column 18. Without a terminal, glyphs become words (`Error:`,
@@ -44,6 +52,14 @@ All of it lives in `src/cli/`. The library (`src/*.rs`) never prints.
 9. **Wording.** Help summaries are imperative with no period. Labels are
    Title Case with no colon. Progress is a present participle and `…`.
    No exclamation marks, no "successfully", no "please".
+
+## Help
+
+`--help`, `-h`, `help` and a bare `glyph-tracer` print the same screen;
+`help <command>` is `<command> --help`. `help` is not a clap subcommand that
+runs: `command()` in `mod.rs` lists it with our summary and `rewrite_help`
+turns it into `--help` before parsing. Build the command tree with
+`command()`, never `Cli::command()`, or the stock help text comes back.
 
 ## Names
 

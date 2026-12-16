@@ -9,7 +9,7 @@ pub mod ui;
 
 use clap::builder::styling::{AnsiColor, Effects, Style, Styles};
 use clap::error::{ContextKind, ContextValue, ErrorKind};
-use clap::{ArgAction, Args, CommandFactory, Parser, Subcommand};
+use clap::{ArgAction, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use std::path::PathBuf;
 
 use error::{Class, CliError};
@@ -75,6 +75,9 @@ const COMPARE_AFTER: &str = "\x1b[1;35mExamples:\x1b[0m
 #[command(
     name = "glyph-tracer",
     version,
+    // The global --version reaches every command, so each needs the version
+    // (clap asserts this in debug builds).
+    propagate_version = true,
     about = "Trace printed letters from grayscale scans into type-ready outlines",
     override_usage = "glyph-tracer <command> [options]",
     help_template = TEMPLATE,
@@ -189,9 +192,12 @@ impl Tuning {
         let mut issues: Vec<(String, String)> = Vec::new();
         let mut check = |ok: bool, name: &str, value: String, rule: &str| {
             if !ok {
+                let rule = if matches!(value.as_str(), "NaN" | "inf" | "-inf") { "a number" } else { rule };
                 issues.push((name.to_string(), format!("{value} is not {rule}")));
             }
         };
+        // NaN fails every comparison and infinity passes the open-ended ones,
+        // so each rule also asks for a finite number.
         check(self.blur >= 0.0 && self.blur.is_finite(), "--blur", self.blur.to_string(), "0 or more");
         check(
             self.corner_angle > 0.0 && self.corner_angle < 180.0,
@@ -203,11 +209,11 @@ impl Tuning {
             check(l > 0.0 && l < 1.0, "--level", l.to_string(), "between 0 and 1");
         }
         if let Some(t) = self.line_tolerance {
-            check(t >= 0.0, "--line-tolerance", t.to_string(), "0 or more");
+            check(t >= 0.0 && t.is_finite(), "--line-tolerance", t.to_string(), "0 or more");
         }
-        check(self.min_area >= 0.0, "--min-area", self.min_area.to_string(), "0 or more");
+        check(self.min_area >= 0.0 && self.min_area.is_finite(), "--min-area", self.min_area.to_string(), "0 or more");
         if let Some(t) = self.tolerance {
-            check(t > 0.0, "--tolerance", t.to_string(), "more than 0");
+            check(t > 0.0 && t.is_finite(), "--tolerance", t.to_string(), "more than 0");
         }
         if !issues.is_empty() {
             let n = issues.len();
@@ -230,6 +236,49 @@ impl Tuning {
     }
 }
 
+/// The command tree: what the derive builds, plus two things it can't say.
+///
+/// `help` is listed as a command with a summary in the house voice (clap's
+/// own reads "Print this message or the help of the given subcommand(s)").
+/// It is never parsed: `rewrite_help` turns it into `--help` first.
+///
+/// Options that take a `<NUMBER>` accept a negative one as their value, so
+/// `--blur -1` reaches the range check in `Tuning::options` instead of
+/// being reported as an unknown option `-1`.
+fn command() -> clap::Command {
+    let numbers = |c: clap::Command| {
+        c.mut_args(|a| {
+            let number = a.get_value_names().is_some_and(|v| v.iter().any(|n| n.as_str() == "NUMBER"));
+            if number { a.allow_negative_numbers(true) } else { a }
+        })
+    };
+    let help = clap::Command::new("help")
+        .about("Show help for glyph-tracer or one of its commands")
+        .arg(clap::Arg::new("command").value_name("COMMAND").num_args(0..));
+    numbers(Cli::command()).mut_subcommands(numbers).disable_help_subcommand(true).subcommand(help)
+}
+
+/// The names of the commands that do work (everything but `help`).
+fn command_names() -> Vec<String> {
+    Cli::command().get_subcommands().map(|c| c.get_name().to_string()).collect()
+}
+
+/// `glyph-tracer help` is `glyph-tracer --help`, and `glyph-tracer help trace`
+/// is `glyph-tracer trace --help`: the same screen, by construction.
+fn rewrite_help(raw: &[String]) -> Vec<String> {
+    let Some(at) = raw.iter().skip(1).position(|a| !a.starts_with('-')).map(|i| i + 1) else {
+        return raw.to_vec();
+    };
+    if raw[at] != "help" {
+        return raw.to_vec();
+    }
+    let mut args: Vec<String> = raw[..at].to_vec();
+    // `help help` is still just help.
+    args.extend(raw[at + 1..].iter().filter(|a| a.as_str() != "help").cloned());
+    args.push("--help".to_string());
+    args
+}
+
 /// Parse, run, report. Returns the process exit code.
 pub fn run() -> i32 {
     let raw: Vec<String> = std::env::args().collect();
@@ -239,20 +288,18 @@ pub fn run() -> i32 {
     let no_color = raw.iter().any(|a| a == "--no-color");
     let ui = Ui::resolve(no_color, json);
 
-    let cli = match Cli::try_parse() {
+    let raw = rewrite_help(&raw);
+    let parsed = command().try_get_matches_from(&raw).and_then(|m| Cli::from_arg_matches(&m));
+    let cli = match parsed {
         Ok(cli) => cli,
         Err(e) => match e.kind() {
             ErrorKind::DisplayHelp | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
-                print_help(&e, &ui);
-                return 0;
+                return finish(print_help(&e.render().ansi().to_string(), &ui), &ui);
             }
             ErrorKind::DisplayVersion => {
-                if json {
-                    println!("{}", serde_json::json!({ "version": env!("CARGO_PKG_VERSION") }));
-                } else {
-                    println!("{}", env!("CARGO_PKG_VERSION"));
-                }
-                return 0;
+                let version = env!("CARGO_PKG_VERSION");
+                let text = if json { serde_json::json!({ "version": version }).to_string() } else { version.to_string() };
+                return finish(ui::answer(&format!("{text}\n")), &ui);
             }
             _ => {
                 let err = usage_error(&e, &raw);
@@ -265,18 +312,21 @@ pub fn run() -> i32 {
     let result = match cli.command {
         None => {
             // A bare `glyph-tracer` shows help and succeeds.
-            let help = Cli::command().render_help();
-            print!("{}", if ui.out.color { help.ansi().to_string() } else { strip_ansi(&help.ansi().to_string()) });
-            return 0;
+            print_help(&command().render_help().ansi().to_string(), &ui)
         }
         Some(Command::Trace(args)) => guard("trace", || trace::run(&args, &ui)),
         Some(Command::Eval(args)) => guard("eval", || eval::run(&args, &ui)),
         Some(Command::Compare(args)) => guard("compare", || compare::run(&args, &ui)),
     };
+    finish(result, &ui)
+}
+
+/// Report a failure, if there is one, and turn the result into an exit code.
+fn finish(result: error::Result<()>, ui: &Ui) -> i32 {
     match result {
         Ok(()) => 0,
         Err(err) => {
-            err.report(&ui);
+            err.report(ui);
             err.exit_code()
         }
     }
@@ -284,9 +334,8 @@ pub fn run() -> i32 {
 
 /// Help goes to stdout. clap colors its own parts by stream; the section
 /// headings we wrote into the after-help text are stripped when color is off.
-fn print_help(e: &clap::Error, ui: &Ui) {
-    let text = e.render().ansi().to_string();
-    print!("{}", if ui.out.color { text } else { strip_ansi(&text) });
+fn print_help(text: &str, ui: &Ui) -> error::Result<()> {
+    if ui.out.color { ui::answer(text) } else { ui::answer(&strip_ansi(text)) }
 }
 
 fn strip_ansi(s: &str) -> String {
@@ -312,10 +361,10 @@ fn guard(command: &str, f: impl FnOnce() -> error::Result<()> + std::panic::Unwi
     let message = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let sink = message.clone();
     std::panic::set_hook(Box::new(move |info| {
-        if let Ok(mut m) = sink.lock() {
-            if m.is_empty() {
-                *m = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
-            }
+        if let Ok(mut m) = sink.lock()
+            && m.is_empty()
+        {
+            *m = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
         }
     }));
     let result = std::panic::catch_unwind(f);
@@ -336,7 +385,8 @@ fn guard(command: &str, f: impl FnOnce() -> error::Result<()> + std::panic::Unwi
 /// Turn a clap parse failure into a usage error in the house format: name
 /// the token, offer at most one close alternative, point to help.
 fn usage_error(e: &clap::Error, raw: &[String]) -> CliError {
-    let command = raw.iter().skip(1).find(|a| matches!(a.as_str(), "trace" | "eval" | "compare"));
+    let names = command_names();
+    let command = raw.iter().skip(1).find(|a| names.contains(a));
     let path = match command {
         Some(c) => format!("glyph-tracer {c}"),
         None => "glyph-tracer".to_string(),

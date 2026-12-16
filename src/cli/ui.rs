@@ -1,7 +1,10 @@
 //! How the CLI talks: one place for mode detection, color, glyphs and layout.
-//! stdout carries the answer; everything written through `Ui` goes to stderr.
+//! stdout carries the answer, written with `answer`; everything written
+//! through `Ui` goes to stderr.
 
 use std::io::IsTerminal;
+
+use super::error::{Class, CliError, cause};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Stream {
@@ -110,12 +113,27 @@ impl Ui {
     }
 }
 
+/// Write the answer to stdout: the one way anything gets there.
+///
+/// A reader that has gone away (`glyph-tracer eval corpus | head -1`) has
+/// what it wanted, so a broken pipe ends the run quietly with exit 0. Any
+/// other failure, a full disk behind a redirect for one, is a `write_failed`.
+pub fn answer(text: &str) -> Result<(), CliError> {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => std::process::exit(0),
+        Err(e) => Err(CliError::new(Class::Failed, "write_failed", format!("Failed to write to stdout. {}", cause(&e.into())))),
+    }
+}
+
 /// `1462` -> `1,462`.
 pub fn count(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);

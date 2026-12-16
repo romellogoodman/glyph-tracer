@@ -2,6 +2,16 @@
 name = "glyph-tracer"
 version = "0.1.0"
 edition = "2024"
+# Let chains in edition 2024, and the image crate, need 1.88.
+rust-version = "1.88"
+description = "Trace printed letters from grayscale scans into type-ready Bézier outlines"
+license = "MIT"
+repository = "https://github.com/romellogoodman/glyph-tracer"
+readme = "README.md"
+keywords = ["tracing", "vectorization", "font", "bezier", "potrace"]
+categories = ["command-line-utilities", "graphics", "multimedia::images"]
+# Used from this repository; not published to crates.io.
+publish = false
 
 [dependencies]
 anyhow = "1.0.105"
@@ -12,3 +22,12 @@ kurbo = "0.13.1"
 rayon = "1.12.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+
+# The tracer's speed is one of the things it is scored on (scripts/hillclimb.py
+# --time). Whole-program optimization in one codegen unit traces about 9%
+# faster than cargo's default release profile, measured on the corpus, for a
+# rebuild that takes about 5 s longer. Panics must keep unwinding: the CLI
+# catches them per glyph, so never set panic = "abort".
+[profile.release]
+lto = "fat"
+codegen-units = 1

@@ -152,13 +152,13 @@ pub fn run(args: &CompareArgs, ui: &Ui) -> Result<()> {
             },
             "outcome": "compared",
         });
-        println!("{}", if ui.out.tty { serde_json::to_string_pretty(&doc).unwrap() } else { doc.to_string() });
+        super::ui::answer(&format!("{}\n", if ui.out.tty { serde_json::to_string_pretty(&doc).unwrap() } else { doc.to_string() }))?;
         return Ok(());
     }
 
     match to_file {
         // The figure is the answer: it goes to stdout alone, with nothing on stderr.
-        None => print!("{document}"),
+        None => super::ui::answer(&document)?,
         Some(path) => {
             let line = |m: &Metrics| format!("{} points, edge error {:.4}", m.nodes, m.gray_mae);
             ui.done("Compared", &shown);
@@ -167,7 +167,7 @@ pub fn run(args: &CompareArgs, ui: &Ui) -> Result<()> {
             ui.row("glyph-tracer", &line(&ours));
             ui.row("potrace", &line(&theirs));
             if !ui.out.tty {
-                println!("{}", path.display());
+                super::ui::answer(&format!("{}\n", path.display()))?;
             }
         }
     }

@@ -7,7 +7,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use super::error::{Class, CliError, Result, cause};
-use super::ui::{Ui, duration};
+use super::ui::{Ui, answer, duration};
 use super::{Tuning, write_atomic};
 use glyph_tracer::{gray::Gray, svg, trace_glyph};
 
@@ -61,15 +61,15 @@ pub fn run(args: &TraceArgs, ui: &Ui) -> Result<()> {
     let opts = args.tuning.options("trace")?;
     let img = load(&args.input, "the image")?;
     let mask = args.mask.as_deref().map(|p| load(p, "the mask")).transpose()?;
-    if let Some(m) = &mask {
-        if (m.width, m.height) != (img.width, img.height) {
-            return Err(CliError::usage(
-                "invalid_arguments",
-                format!("Can't use --mask {} with {}. They are different sizes.", args.mask.as_ref().unwrap().display(), args.input.display()),
-            )
-            .row("Image", format!("{} x {} px", img.width, img.height))
-            .row("Mask", format!("{} x {} px", m.width, m.height)));
-        }
+    if let (Some(m), Some(mask_path)) = (&mask, &args.mask)
+        && (m.width, m.height) != (img.width, img.height)
+    {
+        return Err(CliError::usage(
+            "invalid_arguments",
+            format!("Can't use --mask {} with {}. They are different sizes.", mask_path.display(), args.input.display()),
+        )
+        .row("Image", format!("{} x {} px", img.width, img.height))
+        .row("Mask", format!("{} x {} px", m.width, m.height)));
     }
 
     let start = std::time::Instant::now();
@@ -114,13 +114,12 @@ pub fn run(args: &TraceArgs, ui: &Ui) -> Result<()> {
             },
             "outcome": "traced",
         });
-        println!("{}", if ui.out.tty { serde_json::to_string_pretty(&doc).unwrap() } else { doc.to_string() });
-        return Ok(());
+        return answer(&format!("{}\n", if ui.out.tty { serde_json::to_string_pretty(&doc).unwrap() } else { doc.to_string() }));
     }
 
     match to_file {
         // The SVG is the answer: it goes to stdout alone, with nothing on stderr.
-        None => print!("{document}"),
+        None => answer(&document)?,
         Some(path) => {
             ui.done("Traced", &args.input.display().to_string());
             ui.row("Output", &path.display().to_string());
@@ -131,7 +130,7 @@ pub fn run(args: &TraceArgs, ui: &Ui) -> Result<()> {
             ui.row("Time", &duration(seconds));
             // A script capturing stdout gets the path of what was written.
             if !ui.out.tty {
-                println!("{}", path.display());
+                answer(&format!("{}\n", path.display()))?;
             }
         }
     }

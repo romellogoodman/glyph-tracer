@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use super::Tuning;
 use super::error::{Class, CliError, Result, cause};
-use super::ui::{Ui, count, duration, plural, table};
+use super::ui::{Ui, answer, count, duration, plural, table};
 use glyph_tracer::eval::{EvalOptions, GlyphResult, Metrics, Outcome, run_with};
 
 #[derive(Args, Debug)]
@@ -86,7 +86,8 @@ fn line(size: &'static str, engine: &'static str, glyphs: &[&GlyphResult], pick:
 }
 
 fn lines(glyphs: &[GlyphResult]) -> Vec<Line> {
-    let buckets: [(&'static str, fn(f64) -> bool); 4] = [
+    type Bucket = (&'static str, fn(f64) -> bool);
+    let buckets: [Bucket; 4] = [
         ("All", |_| true),
         ("Under 150 px", |c| c < 150.0),
         ("150 to 300 px", |c| (150.0..=300.0).contains(&c)),
@@ -170,7 +171,7 @@ pub fn run(args: &EvalArgs, ui: &Ui) -> Result<()> {
             },
             "outcome": if failed.is_empty() { "scored" } else { "partial" },
         });
-        println!("{}", if ui.out.tty { serde_json::to_string_pretty(&doc).unwrap() } else { doc.to_string() });
+        answer(&format!("{}\n", if ui.out.tty { serde_json::to_string_pretty(&doc).unwrap() } else { doc.to_string() }))?;
         return if failed.is_empty() { Ok(()) } else { Err(silent_partial()) };
     }
 
@@ -210,7 +211,7 @@ pub fn run(args: &EvalArgs, ui: &Ui) -> Result<()> {
             ]
         })
         .collect();
-    print!("{}", table(&ui.out, &header, &rows));
+    answer(&table(&ui.out, &header, &rows))?;
 
     if !failed.is_empty() {
         ui.blank();
