@@ -73,7 +73,7 @@ Plymouth-class stems ripple by more than the tolerance; fewer points there
 means leaving the tolerance. Most short segments are an extremum 1 to 2 px
 from a corner or line end.
 
-## State after rounds 1 and 2 (merge `MERGE`)
+## State after rounds 1 and 2 (commit `d445b3c`)
 
 | set | edge error | edge tight | closer | points | short segs | extrema | H/V |
 | --- | --- | --- | --- | --- | --- | --- | --- |
