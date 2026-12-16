@@ -53,9 +53,7 @@ pub fn trace_glyph(img: &gray::Gray, mask: Option<&gray::Gray>, opts: &TraceOpti
     let kept: Vec<Polyline> =
         contours.polylines.into_iter().filter(|poly| mask.is_none_or(|m| mostly_inside(poly, m))).collect();
     let mut path = BezPath::new();
-    // How blurred the edge is tells the fitter which corners were sharp.
-    let blur = opts.fit.blur.or_else(|| fit::edge_blur(img, &kept, f64::from(opts.contour.blur_sigma)));
-    for sub in fit::fit_glyph(&kept, &fit::FitOptions { blur, ..opts.fit.clone() }) {
+    for sub in fit::fit_glyph(&kept, &opts.fit) {
         for el in sub.elements() {
             path.push(*el);
         }

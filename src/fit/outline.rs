@@ -14,11 +14,6 @@ pub(super) const SHARPEN_MAX: f64 = 0.6;
 /// distance to the next knot either way, and to the edge across the stroke),
 /// unless the tolerance itself allows more.
 const SHARPEN_PART: f64 = 0.25;
-/// A corner between two lines goes all the way to their intersection when it
-/// is no further off than the scan's blur explains (`apex_retreat`), give or
-/// take this factor.
-const BLUR_SLACK: f64 = 1.2;
-const BLUR_MIN_WEDGE: f64 = 60.0;
 /// A curve that leaves a line or a corner already heading almost straight up,
 /// down or across has an extremum just inside it. A knot there would sit a
 /// pixel from the one it has; it is left out when the curve passes its end
@@ -274,25 +269,21 @@ impl Fitter<'_> {
                 let hard = is_corner[idx % r.n] || (pieces[prev(i)].line().is_some() && pieces[i].line().is_some());
                 // How far this corner may be moved off the polyline: a
                 // fraction of the room around it.
-                let room = |most: f64| {
+                let room = || {
+                    let most = tol + SHARPEN_MAX;
                     let across = self.near.across(self.id, idx % r.n, most / SHARPEN_PART);
                     let before = apex.distance(r.p[pieces[prev(i)].i0]);
                     let after = apex.distance(r.p[pieces[i].i1]);
                     let side = |d: f64| if d > 1e-9 { d } else { f64::MAX };
                     most.min(tol.max(SHARPEN_PART * across.min(side(before)).min(side(after))))
                 };
-                // `blurred`: how far the scan's blur alone would have pulled
-                // the edge back from this corner. A corner that is no
-                // rounder than that was sharp on the page.
-                let mut sharpen = |target: Point, blurred: f64| {
+                let mut sharpen = |target: Point| {
                     if settled[idx % r.n] {
                         apex
                     } else {
                         // As far towards the target as the allowance goes.
-                        let gap = apex.distance(target);
-                        let most = if gap <= blurred { gap.max(tol + SHARPEN_MAX) } else { tol + SHARPEN_MAX };
-                        let limit = room(most);
-                        round[i] = gap > limit;
+                        let limit = room();
+                        round[i] = apex.distance(target) > limit;
                         toward(apex, target, limit)
                     }
                 };
@@ -301,16 +292,12 @@ impl Fitter<'_> {
                     // either side know better where it was.
                     (Some(l1), Some(l2)) => {
                         let target = l1.intersect(&l2).unwrap_or_else(|| l1.project(apex).midpoint(l2.project(apex)));
-                        // The angle of the wedge of ink (or paper) between the lines.
-                        let arrive = l1.d * l1.d.dot(apex - r.p[pieces[prev(i)].i0]).signum();
-                        let leave = l2.d * l2.d.dot(r.p[pieces[i].i1] - apex).signum();
-                        let wedge = 180.0 - arrive.dot(leave).clamp(-1.0, 1.0).acos().to_degrees();
-                        let blurred = if wedge >= BLUR_MIN_WEDGE { BLUR_SLACK * self.opts.blur * apex_retreat(wedge) } else { 0.0 };
-                        (sharpen(target, blurred), KnotKind::Corner)
+
+                        (sharpen(target), KnotKind::Corner)
                     }
                     (Some(l), None) | (None, Some(l)) => {
                         if hard {
-                            (sharpen(l.project(apex), 0.0), KnotKind::Corner)
+                            (sharpen(l.project(apex)), KnotKind::Corner)
                         } else {
                             // A line flowing into a curve ends on the line.
                             (toward(apex, l.project(apex), KNOT_SLACK * tol), KnotKind::LineEnd)
@@ -900,23 +887,6 @@ impl Fitter<'_> {
             nodes.rotate_left(first);
         }
     }
-}
-
-/// How far, in units of sigma, the half-way contour of a sharp wedge of the
-/// given angle (degrees) retreats from the apex along the bisector when the
-/// wedge is blurred by a Gaussian. With the apex at the origin and the wedge
-/// `x >= |y| / tan(angle / 2)`, the blurred value at (d, 0) is the integral
-/// over y of `phi(y) * Phi(d - |y| / tan(angle / 2))`; the retreat is the d
-/// at which that is one half. Tabulated every 10 degrees; 0.771 at a right
-/// angle, and close to `0.771 / tan(angle / 2)` elsewhere.
-pub(super) fn apex_retreat(angle: f64) -> f64 {
-    const TABLE: [f64; 17] = [
-        7.739, 3.884, 2.604, 1.960, 1.562, 1.285, 1.076, 0.909, 0.771, 0.652, 0.548, 0.454, 0.369, 0.289, 0.213,
-        0.140, 0.070,
-    ];
-    let x = (angle / 10.0 - 1.0).clamp(0.0, 16.0);
-    let i = (x.floor() as usize).min(15);
-    TABLE[i] + (TABLE[i + 1] - TABLE[i]) * (x - i as f64)
 }
 
 /// A knot no pass may take out.
