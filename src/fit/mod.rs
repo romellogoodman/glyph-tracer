@@ -112,11 +112,16 @@ pub struct FitOptions {
     pub corner_angle: f64,
     /// Put on-curve points at x/y extrema, with horizontal/vertical handles.
     pub extrema: bool,
+    /// The blur of the edge the polylines were traced from, as the sigma of a
+    /// Gaussian in pixels (`edge_blur` measures it). A corner between two
+    /// straight edges that is no rounder than this blur makes a sharp one is
+    /// drawn sharp. `None`: unknown, corners go by `SHARPEN_MAX` alone.
+    pub blur: Option<f64>,
 }
 
 impl Default for FitOptions {
     fn default() -> Self {
-        FitOptions { tolerance: None, line_tolerance: None, corner_angle: 35.0, extrema: true }
+        FitOptions { tolerance: None, line_tolerance: None, corner_angle: 35.0, extrema: true, blur: None }
     }
 }
 
@@ -144,6 +149,8 @@ pub struct Scale {
     pub line_tolerance: f64,
     pub corner_angle: f64,
     pub extrema: bool,
+    /// Sigma of the edge's blur in pixels; 0 when it is not known.
+    pub blur: f64,
     /// Arc length, in pixels, either side of a vertex over which directions
     /// are measured: for the turn at a corner and for the smoothed tangent.
     pub corner_window: f64,
@@ -168,6 +175,7 @@ impl FitOptions {
             line_tolerance,
             corner_angle: self.corner_angle,
             extrema: self.extrema,
+            blur: self.blur.filter(|b| b.is_finite()).unwrap_or(0.0).max(0.0),
             corner_window: 3.0,
             min_line_length: (0.1 * size).clamp(24.0, 40.0),
             extrema_margin: 6.0,
@@ -186,6 +194,40 @@ pub fn glyph_size(contours: &[Vec<Point>]) -> f64 {
         y1 = y1.max(p.y);
     }
     if x1 < x0 { 0.0 } else { (x1 - x0).max(y1 - y0) }
+}
+
+/// The blur of the ink edge along the contours, as the sigma in pixels of the
+/// Gaussian that would turn a clean step from paper to ink into the ramp the
+/// image has there. A step of height h blurred by sigma has slope
+/// `h / (sigma * sqrt(2 pi))` where it crosses half way, so the slope of the
+/// image at each vertex gives a sigma; the answer is the median over all
+/// vertices. `pre_blur` is the sigma of any blur applied to the image before
+/// the contours were traced, which the edge they follow has on top.
+/// `None` when there is nothing to measure.
+pub fn edge_blur(img: &crate::gray::Gray, contours: &[Vec<Point>], pre_blur: f64) -> Option<f64> {
+    let (paper, ink) = img.levels();
+    let height = f64::from(ink - paper);
+    if !(height > 1e-3) {
+        return None;
+    }
+    let mut var: Vec<f64> = Vec::new();
+    for p in contours.iter().flatten().filter(|p| p.x.is_finite() && p.y.is_finite()) {
+        let (x, y) = (p.x.floor() as i64, p.y.floor() as i64);
+        let gx = f64::from(img.get(x + 1, y) - img.get(x - 1, y)) / 2.0;
+        let gy = f64::from(img.get(x, y + 1) - img.get(x, y - 1)) / 2.0;
+        let slope = gx.hypot(gy) / height;
+        if slope > 1e-3 {
+            // The difference across two pixels widens the ramp by a box of
+            // that width (variance 1/3).
+            var.push((1.0 / (std::f64::consts::TAU * slope * slope) - 1.0 / 3.0).max(0.0));
+        }
+    }
+    if var.is_empty() {
+        return None;
+    }
+    let mid = var.len() / 2;
+    let (_, median, _) = var.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
+    Some((*median + pre_blur * pre_blur).sqrt())
 }
 
 /// Fit one closed polyline on its own: it is its own glyph. Returns a single

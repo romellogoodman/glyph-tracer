@@ -907,6 +907,7 @@ fn corpus_invariant() {
     let index = std::fs::read_to_string(root.join("index.csv")).expect("index.csv");
     let opts = crate::TraceOptions::default();
     let (mut glyphs, mut contours, mut soft, mut hard) = (0, 0, 0, 0);
+    let mut blurs: Vec<f64> = Vec::new();
     let (mut worst_f, mut worst_b) = ((0.0f64, String::new()), (0.0f64, String::new()));
     for line in index.lines().skip(1) {
         let cols: Vec<&str> = line.split(',').collect();
@@ -923,8 +924,10 @@ fn corpus_invariant() {
         let kept: Vec<Vec<Point>> =
             found.polylines.into_iter().filter(|p| crate::mostly_inside(p, &mask)).collect();
         let tol = opts.fit.scale(glyph_size(&kept)).tolerance;
+        let blur = edge_blur(&gray, &kept, f64::from(opts.contour.blur_sigma));
+        blurs.push(blur.unwrap_or(0.0));
         glyphs += 1;
-        for (poly, path) in kept.iter().zip(fit_glyph(&kept, &opts.fit)) {
+        for (poly, path) in kept.iter().zip(fit_glyph(&kept, &FitOptions { blur, ..opts.fit.clone() })) {
             contours += 1;
             let (f, b) = deviation(poly, &path);
             // Past the tolerance is only allowed beside a sharpened corner,
@@ -940,6 +943,11 @@ fn corpus_invariant() {
         }
     }
     eprintln!("{glyphs} glyphs, {contours} contours");
+    blurs.sort_by(|a, b| a.total_cmp(b));
+    if !blurs.is_empty() {
+        let q = |f: f64| blurs[((blurs.len() - 1) as f64 * f) as usize];
+        eprintln!("edge blur (sigma, px): 5% {:.2}, median {:.2}, 95% {:.2}", q(0.05), q(0.5), q(0.95));
+    }
     eprintln!("past the tolerance (sharpened corners): {soft} contours");
     eprintln!("past the tolerance plus the sharpening limit (violations): {hard} contours");
     eprintln!("worst polyline-to-outline excess: {:.3} px in {}", worst_f.0, worst_f.1);
@@ -1113,10 +1121,11 @@ fn dump_knots() {
     let opts = crate::TraceOptions::default();
     let found = crate::contour::trace(&gray, &opts.contour);
     let kept: Vec<Vec<Point>> = found.polylines.into_iter().filter(|p| crate::mostly_inside(p, &mask)).collect();
-    let scale = opts.fit.scale(glyph_size(&kept));
+    let blur = edge_blur(&gray, &kept, f64::from(opts.contour.blur_sigma));
+    let scale = FitOptions { blur, ..opts.fit.clone() }.scale(glyph_size(&kept));
     let cleaned: Vec<Vec<Point>> = kept.iter().map(|c| clean(c)).collect();
     let near = geom::Neighbours::new(&cleaned);
-    eprintln!("tolerance {:.3}, line tolerance {:.3}", scale.tolerance, scale.line_tolerance);
+    eprintln!("tolerance {:.3}, line tolerance {:.3}, blur {:.2}", scale.tolerance, scale.line_tolerance, scale.blur);
     for (id, pts) in cleaned.iter().enumerate() {
         if pts.len() < 3 {
             continue;
