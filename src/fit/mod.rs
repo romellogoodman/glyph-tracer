@@ -18,8 +18,8 @@
 //!   cannot be drawn fatter, thinner or shorter than it is;
 //! - the one exception is a corner put back sharp: there the outline may
 //!   leave the polyline by up to `SHARPEN_MAX` px more (never more than
-//!   `SHARPEN_PART` of the room around the corner), fading out within a few
-//!   pixels of it.
+//!   `SHARPEN_PART` of the room around the corner), in full as far from the
+//!   corner as it was moved and fading out within a few pixels beyond.
 //!
 //! A proposal that fails is repaired where it fails: a line becomes a stretch
 //! for the curve fitter, a corner that cannot be sharpened is traced round,

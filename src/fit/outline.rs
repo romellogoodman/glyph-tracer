@@ -21,8 +21,9 @@ const SHARPEN_PART: f64 = 0.25;
 const OVERSHOOT: f64 = 0.05;
 /// ...and the knot would be less than this many pixels from the one that is there.
 const CLOSE: f64 = 1.0;
-/// The extra room a sharpened corner is given fades out over this many times
-/// the distance it was moved.
+/// The extra room a sharpened corner is given holds as far from the corner
+/// as the corner was moved (the polyline's own apex is that far away), and
+/// fades out over this many times the extra beyond that.
 const SHARPEN_REACH: f64 = 4.0;
 /// A knot made by the fitter may sit this fraction of the tolerance off the polyline.
 const KNOT_SLACK: f64 = 0.5;
@@ -378,7 +379,16 @@ impl Fitter<'_> {
         let n = r.n;
         // The tolerance where the polyline is at vertex `j`, for the point `p`.
         let room = |p: Point, j: usize| {
-            let fade = |k: &Knot| if k.bonus > 0.0 { k.bonus - p.distance(k.pos) / SHARPEN_REACH } else { 0.0 };
+            // In full as far from the corner as the polyline's own apex is,
+            // fading beyond that.
+            let fade = |k: &Knot| {
+                if k.bonus > 0.0 {
+                    let moved = k.bonus + self.vtol[k.i % n];
+                    k.bonus - (p.distance(k.pos) - moved).max(0.0) / SHARPEN_REACH
+                } else {
+                    0.0
+                }
+            };
             self.vtol[j % n] + fade(ka).max(fade(kb)).max(0.0)
         };
         // Polyline to outline: the nearest point of the shape to each vertex.

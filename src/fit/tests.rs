@@ -1142,3 +1142,31 @@ fn dump_knots() {
         }
     }
 }
+
+#[test]
+fn a_sharpened_corner_has_its_room_as_far_as_the_apex() {
+    // A square whose corner at (0, 0) is rounded, traced from the corner's
+    // apex along the bottom side. The vertex after the apex is 1.5 px from
+    // the point where the sides meet and 1.2 px from the bottom side. With the corner
+    // put back at that point (0.7 px past the 0.8 px tolerance), the side
+    // must still count as holding: the extra room is there in full out to
+    // the apex, and only fades beyond it.
+    use super::outline::{Knot, KnotKind, Shape};
+    let mut pts =
+        vec![Point::new(0.45, 1.45), Point::new(0.9, 1.2), Point::new(1.9, 0.55), Point::new(3.0, 0.2), Point::new(4.2, 0.03)];
+    pts.extend((5..=100).map(|x| Point::new(x as f64, 0.0)));
+    pts.extend((1..=100).map(|y| Point::new(100.0, y as f64)));
+    pts.extend((0..100).rev().map(|x| Point::new(x as f64, 100.0)));
+    pts.extend((3..100).rev().map(|y| Point::new(0.0, y as f64)));
+    pts.push(Point::new(0.25, 2.1));
+    let scale = FitOptions { tolerance: Some(0.8), ..FitOptions::default() }.scale(100.0);
+    let near = geom::Neighbours::new(std::slice::from_ref(&pts));
+    let fitter = Fitter::new(&pts, &scale, &near, 0);
+    let corner = Point::new(0.0, 0.0);
+    let moved = pts[0].distance(corner);
+    let ka = Knot { i: 0, on: true, pos: corner, tan: None, kind: KnotKind::Corner, bonus: moved - 0.8 };
+    let kb = Knot { i: 100, on: true, pos: pts[100], tan: None, kind: KnotKind::Corner, bonus: 0.0 };
+    assert!(fitter.holds(&Shape::Line, &ka, &kb, 100));
+    // Without the allowance the same line does not hold.
+    assert!(!fitter.holds(&Shape::Line, &Knot { bonus: 0.0, ..ka }, &kb, 100));
+}
