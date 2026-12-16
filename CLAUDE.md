@@ -45,6 +45,10 @@ gray → contour → fit → refine → svg   trace: scan crop to outline
   `cargo run --release --features stage-timing --example bench -- corpus/`
   (`--paths FILE` writes every outline to the last bit, to show that a change
   made for speed changed nothing else).
+- A change is kept only if it is better on the held-out faces too. `hillclimb/log.md` has the
+  method, the split and every round; `scripts/hillclimb.py` scores a run. Never look at a test face.
+- Phantom Foundry builds every font from this tracer's output, so a change to any outline is a
+  change to those fonts: say so, and bump the version in `Cargo.toml`.
 - `eval` needs `potrace` on PATH (`brew install potrace`).
 - No code from potrace or any other GPL source goes into this repo. It is MIT.
 - Not published to crates.io or npm.
