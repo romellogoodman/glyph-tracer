@@ -232,34 +232,121 @@ impl LineFit {
 
 /// All the vertices of a glyph's contours in a grid, to ask how far it is
 /// from a vertex to the nearest edge *across* a stroke or a counter.
+///
+/// The grid is dense over the glyph's bounding box: `first[cell]..first[cell + 1]`
+/// are the cell's vertices in `items`, rows of cells one after another, so a
+/// row of a query's window is one slice.
 pub(super) struct Neighbours {
     cell: f64,
-    grid: std::collections::HashMap<(i64, i64), Vec<(u32, u32)>>,
-    pts: Vec<Vec<Point>>,
-    /// Arc length up to each vertex, and each contour's perimeter.
-    cum: Vec<Vec<f64>>,
+    /// The cell column and row (as `floor(coordinate / cell)`) of the grid's corner.
+    x0: f64,
+    y0: f64,
+    nx: usize,
+    ny: usize,
+    first: Vec<u32>,
+    items: Vec<Item>,
+    /// Where each contour's vertices are in `at`.
+    base: Vec<usize>,
+    /// Every vertex's place in `items`.
+    at: Vec<u32>,
+    /// Each contour's perimeter.
     len: Vec<f64>,
 }
 
+/// A vertex in the grid: where it is, whose it is, and the arc length up to it.
+#[derive(Clone, Copy)]
+struct Item {
+    p: Point,
+    cum: f64,
+    contour: u32,
+}
+
+/// The grid has about this many cells at most; a glyph too large for that
+/// at 4 px a cell gets larger cells. The answers do not depend on the cell.
+const GRID_CELLS: f64 = 262144.0;
+
 impl Neighbours {
     pub(super) fn new(contours: &[Vec<Point>]) -> Neighbours {
-        let cell = 4.0;
-        let mut grid: std::collections::HashMap<(i64, i64), Vec<(u32, u32)>> = Default::default();
-        let (mut cums, mut lens) = (Vec::new(), Vec::new());
-        for (c, pts) in contours.iter().enumerate() {
-            for (i, p) in pts.iter().enumerate() {
-                let key = ((p.x / cell).floor() as i64, (p.y / cell).floor() as i64);
-                grid.entry(key).or_default().push((c as u32, i as u32));
+        let total: usize = contours.iter().map(|c| c.len()).sum();
+        assert!(total < u32::MAX as usize, "too many vertices");
+        let (mut lo, mut hi) = (Point::new(f64::MAX, f64::MAX), Point::new(f64::MIN, f64::MIN));
+        for p in contours.iter().flatten() {
+            lo = Point::new(lo.x.min(p.x), lo.y.min(p.y));
+            hi = Point::new(hi.x.max(p.x), hi.y.max(p.y));
+        }
+        if total == 0 {
+            (lo, hi) = (Point::ZERO, Point::ZERO);
+        }
+        let mut cell = 4.0;
+        let (x0, y0, nx, ny) = loop {
+            let (x0, y0) = ((lo.x / cell).floor(), (lo.y / cell).floor());
+            let (nx, ny) = ((hi.x / cell).floor() - x0 + 1.0, (hi.y / cell).floor() - y0 + 1.0);
+            // (Coordinates no grid can hold apart end in one cell: the
+            // cell grows until it is infinite.)
+            if nx * ny <= GRID_CELLS.max(4.0 * total as f64) {
+                break (x0, y0, (nx as usize).max(1), (ny as usize).max(1));
             }
-            let cum = cumulative(pts);
+            cell *= 2.0;
+        };
+        let mut grid = Neighbours {
+            cell,
+            x0,
+            y0,
+            nx,
+            ny,
+            first: vec![0; nx * ny + 1],
+            items: Vec::new(),
+            base: Vec::with_capacity(contours.len()),
+            at: vec![0; total],
+            len: Vec::with_capacity(contours.len()),
+        };
+        // Count, then place: `first[cell + 1]` is the cell's count, then its
+        // start, then (as each vertex is placed) its end.
+        for p in contours.iter().flatten() {
+            let cell = grid.cell_of(*p);
+            grid.first[cell + 1] += 1;
+        }
+        let mut sum = 0;
+        for f in grid.first.iter_mut().skip(1) {
+            let count = *f;
+            *f = sum;
+            sum += count;
+        }
+        grid.items = vec![Item { p: Point::ZERO, cum: 0.0, contour: 0 }; total];
+        let mut v = 0;
+        for (c, pts) in contours.iter().enumerate() {
+            grid.base.push(v);
+            let mut s = 0.0;
+            for (i, p) in pts.iter().enumerate() {
+                if i > 0 {
+                    s += p.distance(pts[i - 1]);
+                }
+                let cell = grid.cell_of(*p);
+                let slot = grid.first[cell + 1];
+                grid.first[cell + 1] += 1;
+                grid.items[slot as usize] = Item { p: *p, cum: s, contour: c as u32 };
+                grid.at[v] = slot;
+                v += 1;
+            }
             let closing = match (pts.first(), pts.last()) {
                 (Some(a), Some(b)) => a.distance(*b),
                 _ => 0.0,
             };
-            lens.push(cum.last().copied().unwrap_or(0.0) + closing);
-            cums.push(cum);
+            grid.len.push(s + closing);
         }
-        Neighbours { cell, grid, pts: contours.to_vec(), cum: cums, len: lens }
+        grid
+    }
+
+    /// The column and row of the cell `p` is in, kept inside the grid.
+    fn column_row(&self, p: Point) -> (usize, usize) {
+        let gx = ((p.x / self.cell).floor() - self.x0).clamp(0.0, (self.nx - 1) as f64);
+        let gy = ((p.y / self.cell).floor() - self.y0).clamp(0.0, (self.ny - 1) as f64);
+        (gx as usize, gy as usize)
+    }
+
+    fn cell_of(&self, p: Point) -> usize {
+        let (gx, gy) = self.column_row(p);
+        gy * self.nx + gx
     }
 
     /// Distance from vertex `i` of contour `id` to the nearest vertex that is
@@ -267,28 +354,49 @@ impl Neighbours {
     /// this one but more than twice as far away along the edge as in a
     /// straight line. `limit` when there is none within `limit`.
     pub(super) fn across(&self, id: usize, i: usize, limit: f64) -> f64 {
-        let p = self.pts[id][i];
-        let reach = (limit / self.cell).ceil() as i64;
-        let (cx, cy) = ((p.x / self.cell).floor() as i64, (p.y / self.cell).floor() as i64);
+        let me = self.items[self.at[self.base[id] + i] as usize];
+        let p = me.p;
+        // The window of cells that can hold a vertex within `limit`, cut to
+        // the grid: however large the limit, no more than the grid is read.
+        let (cx, cy) = self.column_row(p);
+        let reach = (limit / self.cell).ceil();
+        let reach = if reach >= 0.0 && reach < (self.nx + self.ny) as f64 { reach as usize } else { self.nx + self.ny };
+        let (gx0, gx1) = (cx.saturating_sub(reach), (cx + reach).min(self.nx - 1));
+        let (gy0, gy1) = (cy.saturating_sub(reach), (cy + reach).min(self.ny - 1));
         let mut best = limit;
-        for gy in cy - reach..=cy + reach {
-            for gx in cx - reach..=cx + reach {
-                let Some(list) = self.grid.get(&(gx, gy)) else { continue };
-                for &(c, j) in list {
-                    let (c, j) = (c as usize, j as usize);
-                    let d = p.distance(self.pts[c][j]);
+        // Anything further than `best` is of no interest, and its squared
+        // distance says so without the cost of an exact one. The margin is
+        // far wider than the rounding of either.
+        let mut far = best * best * (1.0 + 1e-9);
+        for gy in gy0..=gy1 {
+            let row = gy * self.nx;
+            let (from, to) = (self.first[row + gx0] as usize, self.first[row + gx1 + 1] as usize);
+            for it in &self.items[from..to] {
+                let v = p - it.p;
+                let d2 = v.x * v.x + v.y * v.y;
+                if d2 > far {
+                    continue;
+                }
+                if it.contour as usize == id {
+                    let along = (it.cum - me.cum).abs();
+                    let along = along.min(self.len[id] - along);
+                    // Along from it, by the same margin.
+                    if d2.is_finite() && along <= (2.0 * d2.sqrt() + 1.0) * (1.0 - 1e-9) {
+                        continue;
+                    }
+                    let d = p.distance(it.p);
+                    if d >= best || along <= 2.0 * d + 1.0 {
+                        continue;
+                    }
+                    best = d;
+                } else {
+                    let d = p.distance(it.p);
                     if d >= best {
                         continue;
                     }
-                    if c == id {
-                        let along = (self.cum[c][j] - self.cum[c][i]).abs();
-                        let along = along.min(self.len[c] - along);
-                        if along <= 2.0 * d + 1.0 {
-                            continue;
-                        }
-                    }
                     best = d;
                 }
+                far = best * best * (1.0 + 1e-9);
             }
         }
         best
