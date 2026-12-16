@@ -114,8 +114,9 @@ not hold ink running off the crop: fixed by bounding every point to the crop
 error. Speed with refine: about 2.0 ms per glyph on a loaded machine;
 refine itself is about 0.4 ms.
 
-Frontier from the refine work (train, edge error, fixed tolerance): at
-tolerance 1.0 refine still beats the pre-refine default in every bucket with
-1.8 fewer points; break-even in every bucket is 1.25 with 2.6 fewer. The
-default tolerance has not been changed. That is a later round, to be judged
-on scan error.
+| 7 | With refine recovering closeness, the tolerance ceiling can go from 0.8 px to 1.0 or 1.25 and save points for free | none (a setting, `--tolerance`) | at 1.0: points -1.66 but scan error +0.0012 [+0.0011, +0.0013] and closer -4.7 pts, worse in every bucket; at 1.25: points -2.47, scan error +0.0024, closer -13.7 pts; over 300 px closer falls to 82% and 65% | not run | rejected |
+
+Round 7 notes. On edge error (the biased measure) tolerance 1.0 with refine
+had looked free. On scan error it is not: every loosening costs closeness in
+every size bucket. The 0.8 px ceiling stays. Points have to come from better
+structure, not a looser fit.
