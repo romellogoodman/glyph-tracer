@@ -59,6 +59,12 @@ const ROUNDING_FIT: f64 = 0.25;
 /// ...which is drawn on this many pixels past the corner's vertex.
 const ROUNDING_REACH: f64 = 4.0;
 
+/// A line that fails the invariant along a stretch no longer than this many
+/// times the shortest line is cut there, not given up...
+const SPLIT_MOST: f64 = 1.0;
+/// ...and the cut takes this many windows of the line either side of the stretch.
+const SPLIT_MARGIN: f64 = 1.0;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum KnotKind {
     /// A hard corner.
@@ -196,14 +202,26 @@ impl Fitter<'_> {
                 pieces = next;
                 continue;
             }
-            let mut demoted = false;
-            for i in (0..k).filter(|&i| failed[i]) {
-                pieces[i].kind = Kind::Curve;
-                demoted = true;
-            }
-            if !demoted {
+            if !failed.iter().any(|&f| f) {
                 break knots;
             }
+            // A line that fails along a short stretch in its middle (a nick,
+            // a speck of ink) is two lines and whatever lies between them.
+            // Any other line that fails is not a line.
+            let mut next: Vec<Piece> = Vec::with_capacity(k + 4);
+            for i in 0..k {
+                let pc = pieces[i];
+                if !failed[i] {
+                    next.push(pc);
+                    continue;
+                }
+                let ends = (is_corner[pc.i0 % n], is_corner[pc.i1 % n]);
+                match self.line_misses(&knots[i], &knots[(i + 1) % k], pc.i0, pc.i1).and_then(|m| self.around(pc, m, ends)) {
+                    Some(parts) => next.extend(parts),
+                    None => next.push(Piece { kind: Kind::Curve, ..pc }),
+                }
+            }
+            pieces = next;
         };
 
         let mut nodes: Vec<Node> = Vec::new();
@@ -232,6 +250,56 @@ impl Fitter<'_> {
         }
         self.merge(&mut nodes);
         Some(nodes)
+    }
+
+    /// The first and the last vertex of the piece `a..=b` that the straight
+    /// line from `ka` to `kb` passes further from than the tolerance there.
+    fn line_misses(&self, ka: &Knot, kb: &Knot, a: usize, b: usize) -> Option<(usize, usize)> {
+        let r = &self.ring;
+        let d = unit(kb.pos - ka.pos)?;
+        let off = |j: usize| d.cross(r.p[j] - ka.pos).abs() > self.vtol[j % r.n];
+        let first = (a + 1..b).find(|&j| off(j))?;
+        let last = (a + 1..b).rev().find(|&j| off(j))?;
+        Some((first, last))
+    }
+
+    /// The line piece `pc` with the stretch `miss` taken out of it as a
+    /// curve: the stretch and `SPLIT_MARGIN` windows either side. `None`
+    /// unless the stretch is short and what is left of the line on at least
+    /// one side is long enough to be a line in its own right. `ends` says
+    /// whether the piece's ends are corners.
+    fn around(&self, pc: Piece, miss: (usize, usize), ends: (bool, bool)) -> Option<Vec<Piece>> {
+        let r = &self.ring;
+        let margin = SPLIT_MARGIN * self.w;
+        if r.s[miss.1] - r.s[miss.0] > SPLIT_MOST * self.lmin_corner {
+            return None;
+        }
+        let c0 = r.idx_le(r.s[miss.0] - margin).max(pc.i0);
+        let c1 = r.idx_ge(r.s[miss.1] + margin).min(pc.i1);
+        // What line fits may use: not the rounding of a corner.
+        let lo = if ends.0 { r.idx_ge(r.s[pc.i0] + self.trim).min(c0) } else { pc.i0 };
+        let hi = if ends.1 { r.idx_le(r.s[pc.i1] - self.trim).max(c1) } else { pc.i1 };
+        let side = |i: usize, j: usize| {
+            (j > i + 2 && r.s[j] - r.s[i] >= self.lmin_corner).then(|| self.check_line(i, j, None, f64::INFINITY)).flatten()
+        };
+        let (left, right) = (side(lo, c0), side(c1, hi));
+        if left.is_none() || right.is_none() {
+            return None;
+        }
+        let mut parts = Vec::with_capacity(3);
+        let from = match left {
+            Some(lf) => {
+                parts.push(Piece { i0: pc.i0, i1: c0, kind: Kind::Line(lf) });
+                c0
+            }
+            None => pc.i0,
+        };
+        let to = if right.is_some() { c1 } else { pc.i1 };
+        parts.push(Piece { i0: from, i1: to, kind: Kind::Curve });
+        if let Some(lf) = right {
+            parts.push(Piece { i0: c1, i1: pc.i1, kind: Kind::Line(lf) });
+        }
+        Some(parts)
     }
 
     /// Two curves that meet where there is no corner are one curve. Returns
