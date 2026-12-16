@@ -119,27 +119,39 @@ impl Gray {
         let mut k: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
         let sum: f32 = k.iter().sum();
         k.iter_mut().for_each(|v| *v /= sum);
-        let (w, h) = (self.width as i64, self.height as i64);
+        // Every pixel is the same sum in the same order, tap by tap from the
+        // first: `0 + k[0] v[0] + k[1] v[1] + ...`. The loops below run over
+        // taps outside and pixels inside, so that a row is added to a row,
+        // which a compiler can do several pixels at a time; the order within
+        // each pixel's sum, and so every bit of the result, is unchanged.
+        let (w, h, r) = (self.width, self.height, r as usize);
         let mut tmp = vec![0.0f32; self.ink.len()];
-        for y in 0..h {
-            for x in 0..w {
+        // Along the rows. Pixels within `r` of either end read past it and
+        // take the end pixel instead.
+        let inner = if w > 2 * r { r..w - r } else { 0..0 };
+        for (src, dst) in self.ink.chunks_exact(w).zip(tmp.chunks_exact_mut(w)) {
+            for (i, kv) in k.iter().enumerate().filter(|_| !inner.is_empty()) {
+                for (d, v) in dst[inner.clone()].iter_mut().zip(&src[i..]) {
+                    *d += kv * v;
+                }
+            }
+            for x in (0..inner.start).chain(inner.end..w) {
                 let mut acc = 0.0;
                 for (i, kv) in k.iter().enumerate() {
-                    let sx = (x + i as i64 - r).clamp(0, w - 1);
-                    acc += kv * self.ink[(y * w + sx) as usize];
+                    let sx = (x + i).saturating_sub(r).min(w - 1);
+                    acc += kv * src[sx];
                 }
-                tmp[(y * w + x) as usize] = acc;
+                dst[x] = acc;
             }
         }
+        // Down the columns, a whole row at a time.
         let mut out = vec![0.0f32; self.ink.len()];
-        for y in 0..h {
-            for x in 0..w {
-                let mut acc = 0.0;
-                for (i, kv) in k.iter().enumerate() {
-                    let sy = (y + i as i64 - r).clamp(0, h - 1);
-                    acc += kv * tmp[(sy * w + x) as usize];
+        for (y, dst) in out.chunks_exact_mut(w).enumerate() {
+            for (i, kv) in k.iter().enumerate() {
+                let sy = (y + i).saturating_sub(r).min(h - 1);
+                for (d, v) in dst.iter_mut().zip(&tmp[sy * w..(sy + 1) * w]) {
+                    *d += kv * v;
                 }
-                out[(y * w + x) as usize] = acc;
             }
         }
         Gray { width: self.width, height: self.height, ink: out }
@@ -192,5 +204,56 @@ impl Gray {
             }
         }
         ((lo / nlo.max(1) as f64) as f32, (hi / nhi.max(1) as f64) as f32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The blur written the plain way, one pixel at a time: what `blur` must
+    /// equal to the last bit.
+    fn blur_plainly(img: &Gray, sigma: f32) -> Vec<f32> {
+        let sigma = sigma.min(img.width.max(img.height) as f32);
+        let r = (sigma * 3.0).ceil() as i64;
+        let mut k: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
+        let sum: f32 = k.iter().sum();
+        k.iter_mut().for_each(|v| *v /= sum);
+        let (w, h) = (img.width as i64, img.height as i64);
+        let pass = |src: &[f32], dx: i64, dy: i64| -> Vec<f32> {
+            let mut out = vec![0.0f32; src.len()];
+            for y in 0..h {
+                for x in 0..w {
+                    let mut acc = 0.0;
+                    for (i, kv) in k.iter().enumerate() {
+                        let o = i as i64 - r;
+                        let (sx, sy) = ((x + dx * o).clamp(0, w - 1), (y + dy * o).clamp(0, h - 1));
+                        acc += kv * src[(sy * w + sx) as usize];
+                    }
+                    out[(y * w + x) as usize] = acc;
+                }
+            }
+            out
+        };
+        pass(&pass(&img.ink, 1, 0), 0, 1)
+    }
+
+    #[test]
+    fn blur_is_the_plain_sum_to_the_last_bit() {
+        let mut seed = 0x2545f4914f6cdd1du64;
+        for (w, h) in [(1, 1), (1, 9), (9, 1), (2, 3), (4, 4), (5, 7), (17, 3), (40, 31), (64, 64)] {
+            let mut img = Gray::new(w, h);
+            for v in img.ink.iter_mut() {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                *v = (seed >> 40) as f32 / (1u64 << 24) as f32;
+            }
+            for sigma in [0.3, 0.6, 1.0, 2.5, 100.0] {
+                let (fast, plain) = (img.blur(sigma), blur_plainly(&img, sigma));
+                let same = fast.ink.iter().zip(&plain).all(|(a, b)| a.to_bits() == b.to_bits());
+                assert!(same, "{w} x {h}, sigma {sigma}");
+            }
+        }
     }
 }
