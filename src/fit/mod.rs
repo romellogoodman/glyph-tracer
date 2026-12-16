@@ -88,8 +88,8 @@
 // true of NaN, which is exactly what those guards are for.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
-#[cfg_attr(not(feature = "stage-timing"), allow(dead_code))]
 mod cache;
+#[cfg_attr(not(feature = "stage-timing"), allow(dead_code))]
 mod clock;
 mod cubic;
 mod extrema;
