@@ -125,3 +125,32 @@ Leak closed: `scripts/figures.sh` drew one glyph of a test face
 (wood-627-class-o), and its one-line score was printed when the figures were
 redrawn. Nothing was tuned on it. The figure is now from a train face
 (wood-266-class-l), and figures are drawn from train faces only.
+
+## Second wave on the fit (refine on, judged on scan error)
+
+| # | hypothesis | commit | train | test | kept |
+| --- | --- | --- | --- | --- | --- |
+| 8 | The doubled point beside a corner comes from the rounded bit of polyline: read the curve from beyond the rounding zone and put the corner where it meets the other side | `a189f8f` | points -0.90 [-1.01, -0.79]; short segments -0.16; scan error -0.0002, better in every bucket; H/V +0.004; abs bias +0.0001 (worse, group 2) | points -0.74 [-0.88, -0.60], better in every bucket; short segments -0.22 [-0.28, -0.16]; scan error -0.0002 [-0.0003, -0.0002], better in every bucket; abs bias +0.0001 (worse, group 2) | kept |
+| 9 | A line that fails mid-run should be cut around the failing stretch | `5745bed`, reverted `1823d0a` | 6 glyphs change, noise; the one-sided form is worse on points and short segments | not run | reverted |
+| 10 | Line end or corner to extremum slivers (four options) | `b91d276`, reverted `dbd1d85` | skipping the knot costs extrema -0.015; refitting corners buys points -0.04 and fails scan error under 150 px by 5e-6; a sub-degree kink buys nothing | not run | reverted |
+| 11 | The thin-stroke cap, applied per vertex, forces cuts at hairline ends | `fc13b28`, reverted `d126ca4` | every relaxation trades points for scan error (floor 0.45: points -0.22, scan error +0.00003) | not run | reverted |
+| 12 | A hairline end that turns 150 degrees within the window is round, not a corner | `96e0c61`, reverted `cb4c588` | short segments worse | not run | reverted |
+
+Round 8 lets a corner with a curve side sit up to tolerance + 0.6 px off the
+polyline, as line/line corners already could. On worn faces (plymouth E.36pt
+top-left serif, woodward-outline m crotch) it reaches about a pixel past
+rounded ink. Scan error is better on both sets; the lever, if the look is
+wrong, is a smaller allowance for curve corners.
+
+State after round 8, all with refine:
+
+| set | scan error | potrace | closer (scan) | points | short segs | extrema | H/V |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| train | 0.0355 | 0.0440 | 99.0% | 24.68 | 0.54 | 0.963 | 0.627 |
+| test | 0.0366 | 0.0447 | 99.4% | 21.44 | 0.47 | 0.957 | 0.573 |
+
+The fit has stalled: four rounds in a row bought nothing. What is left
+(623 short segments on train): ends of 2 to 3 px strokes where nothing pins
+the edge well enough to extrapolate, true line-end slivers that only go away
+by giving up an extremum, and hairline faces where the thin-stroke cap holds
+the points.

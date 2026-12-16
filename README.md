@@ -77,13 +77,13 @@ gray values in a band around the letter's edge. Lower is closer.
 
 | | Scan error | Points per letter | Extremes with a point | Closer to the scan |
 | --- | --- | --- | --- | --- |
-| glyph-tracer | 0.0360 | 24.7 | 96% | 99% of letters |
+| glyph-tracer | 0.0357 | 23.9 | 96% | 99% of letters |
 | potrace | 0.0442 | 35.1 | 20% | 1% of letters |
 
-So far: 19% closer to the page than potrace with 30% fewer points, and ahead
+So far: 19% closer to the page than potrace with 32% fewer points, and ahead
 for every face in the corpus. The tracer is tuned on 21 of the faces and
-checked on the 8 held out, where it does as well: scan error 0.0369 against
-potrace's 0.0447, closer on 99% of letters, 22.2 points against 33.5.
+checked on the 8 held out, where it does as well: scan error 0.0366 against
+potrace's 0.0447, closer on 99% of letters, 21.4 points against 33.5.
 `hillclimb/log.md` records every change that was tried, kept or thrown out.
 
 Still wrong:
