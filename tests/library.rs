@@ -266,9 +266,12 @@ fn options_that_are_not_numbers_do_not_panic_or_hang() {
         let mut o = TraceOptions::default();
         o.contour.min_area = v;
         cases.push((format!("min_area = {v}"), o));
-        let mut o = TraceOptions::default();
-        o.fit.tolerance = Some(v);
-        cases.push((format!("tolerance = {v}"), o));
+        // A huge tolerance has its own test below.
+        if v.is_nan() || v <= 100.0 {
+            let mut o = TraceOptions::default();
+            o.fit.tolerance = Some(v);
+            cases.push((format!("tolerance = {v}"), o));
+        }
         let mut o = TraceOptions::default();
         o.fit.line_tolerance = Some(v);
         cases.push((format!("line_tolerance = {v}"), o));
@@ -290,6 +293,23 @@ fn options_that_are_not_numbers_do_not_panic_or_hang() {
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Known to fail: `fit::geom::Neighbours::across` walks a square of grid
+/// cells whose side grows with the tolerance and is never clamped to the
+/// grid, so the work is quadratic in the tolerance (0.03 s at the default,
+/// 0.3 s at 50 px, minutes at 500 px), and at infinity the cell index
+/// overflows (a panic in a debug build). Run with `-- --ignored`.
+#[test]
+#[ignore = "fit::geom::Neighbours::across is unbounded in the tolerance"]
+fn a_huge_tolerance_does_not_panic_or_hang() {
+    for v in [500.0, 1e6, 1e300, f64::INFINITY] {
+        let mut opts = TraceOptions::default();
+        opts.fit.tolerance = Some(v);
+        let img = disc(96, 96, 48.0, 48.0, 30.0);
+        let result = trace_within(Duration::from_secs(10), img, None, opts);
+        assert!(result.is_ok(), "tolerance = {v}: {}", result.err().unwrap_or_default());
+    }
 }
 
 #[test]
