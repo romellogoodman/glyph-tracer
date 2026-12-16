@@ -9,9 +9,8 @@ It is written for [Phantom Foundry](https://github.com/romellogoodman/phantom-fo
 which traces type from scanned specimen books, and it is tested against that
 project's scans with potrace as the control.
 
-Status: early. It traces, and it is already closer to the scan than potrace,
-but it still uses too many points on large letters and mishandles hairline
-serifs. See [First results](#first-results).
+Status: early, and it works. On the test corpus it is closer to the scan
+than potrace and uses fewer points. See [First results](#first-results).
 
 ## What it does differently
 
@@ -48,19 +47,23 @@ blackletter, script and wood type, from 30 pt to wood-type sizes.
 Edge error is the mean difference between the outline's coverage and the
 scan's gray values in a band around the letter's edge. Lower is closer.
 
-| | Edge error | Points per letter | Closer to the scan |
-| --- | --- | --- | --- |
-| glyph-tracer's edge before fitting | 0.0762 | | 99% of letters |
-| glyph-tracer | 0.0793 | 40.7 | 87% of letters |
-| potrace | 0.0831 | 35.1 | |
+| | Edge error | Points per letter | Extremes with a point | Closer to the scan |
+| --- | --- | --- | --- | --- |
+| glyph-tracer | 0.0795 | 25.6 | 96% | 87% of letters |
+| potrace | 0.0831 | 35.1 | 20% | 13% of letters |
 
-That is the first full run, at commit `d3774f6`, before any tuning on real
-scans. More than half of the edge error is paper texture and ink mottle that
-no outline can change, so the gaps look smaller than they are.
+So far: closer to the page than potrace with about a quarter fewer points,
+for every face in the corpus. More than half of the edge error is paper
+texture and ink mottle that no outline can change, so the gap looks smaller
+than it is. The curve fitting was tuned on 21 of the faces; on the 8 held
+out it did the same or better, except that 94% of extremes got a point.
 
-Known problems at that commit: letters over 300 px tall get 65 points where
-potrace uses 45; hairline serifs 3 to 4 px thick can collapse; only 59% of
-curve extremes get a point.
+Still wrong:
+
+- Large letters with rough edges get more points than a designer would draw.
+  Plymouth's 120 pt D takes about 56; by hand it would be about 20.
+- A corner the scan rounded is often drawn as line, curve, line.
+- Flat tops and round hairline ends sometimes keep two or three close points.
 
 ## License
 
