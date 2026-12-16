@@ -53,5 +53,33 @@ Full per-glyph rows: `hillclimb/base.csv`.
 
 ## Rounds
 
+Changes are against the previous kept state, with the 95% interval.
+
 | # | hypothesis | commit | train | test | kept |
 | --- | --- | --- | --- | --- | --- |
+| 1 | Runs of nearly straight segments (lines included) can be replaced by one line or one cubic, when the replacement is no more than 1.2x as far (rms) from the edge as what it replaces | `cf9d5ba` | points -0.48 [-0.54, -0.43]; short segments -0.085; H/V +0.002; edge error better in the fifth decimal | points -0.41 [-0.51, -0.32]; short segments -0.070 [-0.098, -0.045]; H/V +0.003; edge error better over 300 px; extrema 150-300 px -0.002 (worse, group 2) | kept |
+| 2 | Right-angle corners stay round because the invariant's extra room faded from the knot, not because the allowance is too small | `8f95820` | points -0.41 [-0.47, -0.36]; edge error -0.0001; edge tight -0.0001 | points -0.46 [-0.56, -0.35]; edge error -0.0001 [-0.0002, -0.0000]; edge tight -0.0002; H/V +0.004 | kept |
+| 3 | Sharpen a corner as far as the scan's blur predicts (a blurred 90 degree wedge retreats 0.771 sigma; measured sigma is 0.9 to 1.5 px) | `3e801f0`, reverted `4dc59b5` | at 1.2x the prediction: nothing moves. At 2x: points -0.10, H/V worse | not run | reverted |
+| 4 | An extremum within 3 px of a corner becomes the corner's H/V handle | `74022bb`, reverted `e4c4b01` | short segments -0.05, points -0.05, extrema worse; without a no-worse-fit rule edge error is worse everywhere | not run | reverted |
+| 5 | A short bend between two lines is a corner | `9738ff6`, reverted `d25317c` | points -0.04; edge error worse overall and under 150 px | not run | reverted |
+
+Rounds 3 to 5 failed on train, so test was not spent on them.
+
+What they taught: blur explains about 0.93 px of the 1.25 px median rounding
+at a right-angle corner, and the existing allowance already covers that. The
+rest is ink, and acute crotches fill with ink by 2 to 4 px. Every attempt to
+square those off made edge error worse: on these pages the corners are round.
+Plymouth-class stems ripple by more than the tolerance; fewer points there
+means leaving the tolerance. Most short segments are an extremum 1 to 2 px
+from a corner or line end.
+
+## State after rounds 1 and 2 (merge `MERGE`)
+
+| set | edge error | edge tight | closer | points | short segs | extrema | H/V |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| train | 0.0808 | 0.1483 | 86.1% | 25.58 | 0.71 | 0.962 | 0.618 |
+| test | 0.0749 | 0.1356 | 93.0% | 22.18 | 0.67 | 0.938 | 0.568 |
+
+Speed: the release profile changed to fat LTO and one codegen unit in
+`cb8c7ca` (about 9% faster by itself), so timings before and after it are not
+comparable. After it and these rounds: 1.57 to 1.62 ms per glyph.
