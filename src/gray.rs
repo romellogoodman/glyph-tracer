@@ -1,38 +1,89 @@
 //! A scan crop as an ink field: 0.0 = white paper, 1.0 = black ink.
+//!
+//! [`Gray`] is the tracer's only image type. Loading turns any PNG or JPEG
+//! into ink; the rest of the module is the little image processing the
+//! tracer needs (a blur, and where paper and ink sit on the gray scale).
 
 use anyhow::{Context, Result};
 use std::path::Path;
 
+/// A grayscale image held as ink: one `f32` per pixel, 0.0 for white paper
+/// and 1.0 for black ink, in row-major order.
+///
+/// Every stage of the tracer reads its pixels through this type. It can be
+/// built from an image file ([`Gray::load`]), from encoded bytes
+/// ([`Gray::from_bytes`]), or filled in by hand:
+///
+/// ```
+/// use glyph_tracer::gray::Gray;
+///
+/// let mut img = Gray::new(4, 2);
+/// img.ink[1] = 1.0; // pixel (1, 0) is black
+/// assert_eq!(img.get(1, 0), 1.0);
+/// assert_eq!(img.get(-1, 0), 0.0); // outside the image is paper
+/// ```
 #[derive(Clone, Debug)]
 pub struct Gray {
+    /// Width in pixels.
     pub width: usize,
+    /// Height in pixels.
     pub height: usize,
     /// Row-major, `width * height` values of ink in 0..=1.
     pub ink: Vec<f32>,
 }
 
 impl Gray {
+    /// A `width` x `height` image of blank paper (all ink 0).
     pub fn new(width: usize, height: usize) -> Self {
         Gray { width, height, ink: vec![0.0; width * height] }
     }
 
-    /// Load any PNG/JPEG as 8-bit luminance; ink = 1 - luma / 255.
+    /// Load a PNG or JPEG file. See [`Gray::from_bytes`] for how color,
+    /// bit depth and transparency are turned into ink.
     pub fn load(path: &Path) -> Result<Self> {
-        let im = image::open(path).with_context(|| format!("reading {}", path.display()))?.to_luma8();
-        let (width, height) = (im.width() as usize, im.height() as usize);
-        let ink = im.as_raw().iter().map(|&v| 1.0 - v as f32 / 255.0).collect();
-        Ok(Gray { width, height, ink })
+        let im = image::open(path).with_context(|| format!("reading {}", path.display()))?;
+        Ok(Self::from_image(&im))
     }
 
-    /// Decode PNG or JPEG bytes; ink = 1 - luma / 255.
+    /// Decode PNG or JPEG bytes.
+    ///
+    /// Ink is `1 - luma`: color is reduced to luminance, 8-bit images at
+    /// 8 bits and 16-bit images at 16. Transparent pixels are paper: an image
+    /// with an alpha channel is laid over white first, so a letter cut out
+    /// on a transparent ground traces the same as one on white.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let im = image::load_from_memory(bytes).context("decoding image")?.to_luma8();
-        let (width, height) = (im.width() as usize, im.height() as usize);
-        let ink = im.as_raw().iter().map(|&v| 1.0 - v as f32 / 255.0).collect();
-        Ok(Gray { width, height, ink })
+        let im = image::load_from_memory(bytes).context("decoding image")?;
+        Ok(Self::from_image(&im))
     }
 
-    /// Save as 8-bit grayscale PNG (ink 1 -> black).
+    fn from_image(im: &image::DynamicImage) -> Self {
+        use image::DynamicImage::*;
+        let (width, height) = (im.width() as usize, im.height() as usize);
+        let alpha = im.color().has_alpha();
+        let deep = !matches!(im, ImageLuma8(_) | ImageLumaA8(_) | ImageRgb8(_) | ImageRgba8(_));
+        let ink: Vec<f32> = match (alpha, deep) {
+            // The plain 8-bit case is kept exactly as it has always been, so
+            // 8-bit scans give the same outline from one release to the next.
+            (false, false) => im.to_luma8().as_raw().iter().map(|&v| 1.0 - v as f32 / 255.0).collect(),
+            (false, true) => im.to_luma16().as_raw().iter().map(|&v| 1.0 - v as f32 / 65535.0).collect(),
+            // Over white, a pixel's ink is its own ink times its opacity.
+            (true, false) => im
+                .to_luma_alpha8()
+                .as_raw()
+                .chunks_exact(2)
+                .map(|p| (1.0 - p[0] as f32 / 255.0) * (p[1] as f32 / 255.0))
+                .collect(),
+            (true, true) => im
+                .to_luma_alpha16()
+                .as_raw()
+                .chunks_exact(2)
+                .map(|p| (1.0 - p[0] as f32 / 65535.0) * (p[1] as f32 / 65535.0))
+                .collect(),
+        };
+        Gray { width, height, ink }
+    }
+
+    /// Save as an 8-bit grayscale PNG (ink 1 is black). Ink outside 0..=1 is clamped.
     pub fn save(&self, path: &Path) -> Result<()> {
         let buf: Vec<u8> = self.ink.iter().map(|&v| (255.0 * (1.0 - v.clamp(0.0, 1.0))).round() as u8).collect();
         image::GrayImage::from_raw(self.width as u32, self.height as u32, buf)
@@ -51,9 +102,11 @@ impl Gray {
         }
     }
 
-    /// Separable Gaussian blur; edges are extended by clamping. sigma <= 0 returns a copy.
+    /// Separable Gaussian blur with a standard deviation of `sigma` pixels;
+    /// edges are extended by clamping. A `sigma` that is zero, negative or
+    /// not finite returns a copy.
     pub fn blur(&self, sigma: f32) -> Gray {
-        if sigma <= 0.0 {
+        if !(sigma > 0.0 && sigma.is_finite()) || self.ink.is_empty() {
             return self.clone();
         }
         let r = (sigma * 3.0).ceil() as i64;
@@ -97,8 +150,8 @@ impl Gray {
         let sum_all: f64 = hist.iter().enumerate().map(|(i, &h)| i as f64 * h as f64).sum();
         let (mut sum_b, mut w_b) = (0.0f64, 0u64);
         let (mut best_t, mut best_var) = (128usize, -1.0f64);
-        for t in 0..256 {
-            w_b += hist[t];
+        for (t, &count) in hist.iter().enumerate() {
+            w_b += count;
             if w_b == 0 {
                 continue;
             }
@@ -106,7 +159,7 @@ impl Gray {
             if w_f == 0 {
                 break;
             }
-            sum_b += t as f64 * hist[t] as f64;
+            sum_b += t as f64 * count as f64;
             let m_b = sum_b / w_b as f64;
             let m_f = (sum_all - sum_b) / w_f as f64;
             let var = w_b as f64 * w_f as f64 * (m_b - m_f) * (m_b - m_f);
