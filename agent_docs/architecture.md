@@ -11,13 +11,15 @@ Otsu threshold in `cut` and the potrace run in `cast`.
 | `gray` | PNG/JPEG → ink field (0 paper, 1 ink) | nothing |
 | `contour` | ink field → closed sub-pixel polylines | where the ink edge is |
 | `fit` | polyline → lines and cubics | where the points go |
+| `refine` | outline + ink field → the same outline, adjusted | where exactly each point and handle sits |
 | `svg` | outline → SVG | nothing |
 | `raster` | outline → per-pixel coverage | nothing (exact area) |
 | `potrace` | mask → potrace's outline | nothing (the control) |
 | `eval` | outlines + scan → scores | nothing |
 
-`contour` and `fit` hold every judgment the tracer makes. The rest is
-plumbing or measurement.
+`contour` and `fit` hold every judgment the tracer makes; `refine` only
+measures, inside the structure `fit` decided. The rest is plumbing or
+measurement.
 
 ## Decisions
 
@@ -57,6 +59,23 @@ plumbing or measurement.
 7. **potrace is the control.** Every corpus run traces each glyph with both
    and scores both the same way. The gap between them is the result.
 8. **One glyph at a time, for now.** A trace uses nothing but its own crop.
+9. **The fit decides the structure, the scan decides the numbers.** `fit`
+   holds the outline within a tolerance of the contour polyline, which is not
+   the same as matching the page. `refine` then moves points and changes
+   handle lengths, a pixel at most, until the outline's exact coverage
+   matches the gray values. It may not add or remove a point, turn a corner
+   into a curve, tilt a horizontal or vertical handle, break a smooth join or
+   give a curve a new extreme, and it never takes a step that raises its
+   objective. Coverage is not compared with the scan as it is: the scan's
+   edge ramp is two or three pixels wide and coverage's is one, and matching
+   them directly draws every horizontal and vertical edge toward the middle
+   of a pixel (`gray_mae` has the same pull: see `eval.md`). The scan is
+   first put through the curve that makes its ramp as steep as coverage's,
+   with the ramp's width measured on each glyph; the edge that asks for is
+   still the contour's iso-level. The check that this is right is in
+   `refine_probe` (`src/refine/tests.rs`): long axis-aligned lines must end
+   up evenly spread over the pixel grid, as the fit leaves them. Rules and
+   guards are at the top of `src/refine/mod.rs`.
 
 ## Left out on purpose
 

@@ -44,6 +44,7 @@ struct Line {
     size: &'static str,
     engine: &'static str,
     glyphs: usize,
+    scan_error: f64,
     edge_error: f64,
     edge_rmse: f64,
     edge_bias: f64,
@@ -51,7 +52,7 @@ struct Line {
     nodes: f64,
     extrema: f64,
     hv_handles: f64,
-    /// Share of glyphs where this tracer's edge error is lower than the other's.
+    /// Share of glyphs where this tracer's scan error is lower than the other's.
     closer: f64,
 }
 
@@ -66,7 +67,7 @@ fn line(size: &'static str, engine: &'static str, glyphs: &[&GlyphResult], pick:
         .iter()
         .filter_map(|g| {
             let (mine, other) = pick(g);
-            Some((mine.metrics.as_ref()?.gray_mae, other.metrics.as_ref()?.gray_mae))
+            Some((mine.metrics.as_ref()?.scan_error, other.metrics.as_ref()?.scan_error))
         })
         .collect();
     let m = |f: fn(&Metrics) -> f64| mean(scored.iter().map(|m| f(m)));
@@ -74,6 +75,7 @@ fn line(size: &'static str, engine: &'static str, glyphs: &[&GlyphResult], pick:
         size,
         engine,
         glyphs: scored.len(),
+        scan_error: m(|m| m.scan_error),
         edge_error: m(|m| m.gray_mae),
         edge_rmse: m(|m| m.gray_rmse),
         edge_bias: m(|m| m.edge_bias),
@@ -161,7 +163,7 @@ pub fn run(args: &EvalArgs, ui: &Ui) -> Result<()> {
                 "sheet": args.sheet.as_ref().map(|p| p.display().to_string()),
                 "summary": summary.iter().map(|l| json!({
                     "size": l.size, "engine": l.engine, "glyphs": l.glyphs,
-                    "edgeError": finite(l.edge_error), "edgeRmse": finite(l.edge_rmse), "edgeBias": finite(l.edge_bias),
+                    "scanError": finite(l.scan_error), "edgeError": finite(l.edge_error), "edgeRmse": finite(l.edge_rmse), "edgeBias": finite(l.edge_bias),
                     "maskIou": finite(l.mask_iou), "nodes": finite(l.nodes), "extrema": finite(l.extrema),
                     "hvHandles": finite(l.hv_handles), "closer": finite(l.closer),
                 })).collect::<Vec<_>>(),
@@ -192,7 +194,7 @@ pub fn run(args: &EvalArgs, ui: &Ui) -> Result<()> {
         ui.warn(&format!("potrace has no outline for {}. They are left out of its rows.", plural(report.potrace_failures, "glyph")));
     }
 
-    let header = ["Size", "Tracer", "Glyphs", "Edge Error", "Edge RMSE", "Edge Bias", "Mask IoU", "Points", "Extrema", "H/V Handles", "Closer"];
+    let header = ["Size", "Tracer", "Glyphs", "Scan Error", "Edge Error", "Edge RMSE", "Edge Bias", "Mask IoU", "Points", "Extrema", "H/V Handles", "Closer"];
     let rows: Vec<Vec<String>> = summary
         .iter()
         .map(|l| {
@@ -200,6 +202,7 @@ pub fn run(args: &EvalArgs, ui: &Ui) -> Result<()> {
                 l.size.to_string(),
                 l.engine.to_string(),
                 if ui.out.tty { count(l.glyphs) } else { l.glyphs.to_string() },
+                num(l.scan_error, 4),
                 num(l.edge_error, 4),
                 num(l.edge_rmse, 4),
                 if l.edge_bias.is_finite() { format!("{:+.4}", l.edge_bias) } else { String::new() },
