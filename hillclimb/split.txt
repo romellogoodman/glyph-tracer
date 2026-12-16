@@ -1,0 +1,11 @@
+# Test faces. Fixed on 2026-12-15; never change it. Everything else in the
+# corpus is train. While tuning, read only train numbers and train sheets;
+# from test, read aggregate scores and nothing else.
+baskerville-old-face-stephenson1908
+cloister-black-atf1912
+franklin-gothic-extra-condensed-atf1912
+modern-no-20-various1930
+wood-627-class-o
+french-old-style-boston1889
+durable-millerrichard1921
+latin-antique-keystone1906

@@ -24,11 +24,17 @@ pub struct Metrics {
     /// Mean signed (outline coverage - scan coverage) over the same pixels.
     /// Positive: the outline is heavier than the scan.
     pub edge_bias: f64,
+    /// `gray_mae` over a band only [`TIGHT_RADIUS`] wide: the pixels the
+    /// outline actually crosses, with less paper texture and ink mottle mixed in.
+    pub edge_tight: f64,
     pub contours: usize,
     /// On-curve points.
     pub nodes: usize,
     pub lines: usize,
     pub curves: usize,
+    /// Segments whose ends are less than [`SHORT_SEGMENT`] px apart: points a
+    /// designer would have to delete.
+    pub short_segments: usize,
     /// Share of the outline's x/y extrema that have an on-curve point (0..1).
     /// NaN when the outline has no extrema to place (all straight lines).
     pub extrema_on_curve: f64,
@@ -39,6 +45,10 @@ pub struct Metrics {
 
 /// Half-width of the edge band, in pixels, measured from the mask's boundary pixels.
 pub const BAND_RADIUS: f64 = 3.0;
+/// Radius of the narrow band `edge_tight` is measured over.
+pub const TIGHT_RADIUS: f64 = 1.0;
+/// Segments shorter than this, end to end, count as `short_segments`.
+pub const SHORT_SEGMENT: f64 = 2.0;
 /// Interior extrema this close (in t) to a segment's end count as being at the node.
 const EXTREMUM_END_T: f64 = 0.02;
 /// Curves that bulge less than this off their chord are treated as straight.
@@ -70,6 +80,8 @@ pub fn score(path: &BezPath, gray: &Gray, mask: &Gray) -> Metrics {
     let span = (ink - paper).max(1e-3);
     let band = edge_band(mask, BAND_RADIUS);
     let whole = !band.iter().any(|&b| b);
+    let tight = edge_band(mask, TIGHT_RADIUS);
+    let (mut tight_n, mut tight_abs) = (0usize, 0.0f64);
     let (mut n, mut abs, mut sq, mut signed) = (0usize, 0.0f64, 0.0f64, 0.0f64);
     for i in 0..w * h {
         if !(whole || band[i]) {
@@ -81,6 +93,10 @@ pub fn score(path: &BezPath, gray: &Gray, mask: &Gray) -> Metrics {
         abs += d.abs();
         sq += d * d;
         signed += d;
+        if whole || tight[i] {
+            tight_n += 1;
+            tight_abs += d.abs();
+        }
     }
     let n = n.max(1) as f64;
 
@@ -92,6 +108,8 @@ pub fn score(path: &BezPath, gray: &Gray, mask: &Gray) -> Metrics {
         gray_mae: abs / n,
         gray_rmse: (sq / n).sqrt(),
         edge_bias: signed / n,
+        edge_tight: tight_abs / tight_n.max(1) as f64,
+        short_segments: segs().filter(|s| (s.end() - s.start()).hypot() < SHORT_SEGMENT).count(),
         contours: contours.len(),
         nodes: segs().count(),
         lines: segs().filter(|s| matches!(s, PathSeg::Line(_))).count(),
@@ -619,6 +637,8 @@ fn write_csv(path: &Path, glyphs: &[GlyphResult]) -> Result<()> {
         "gray_mae",
         "gray_rmse",
         "edge_bias",
+        "edge_tight",
+        "short_segments",
         "contours",
         "nodes",
         "lines",
@@ -640,6 +660,8 @@ fn write_csv(path: &Path, glyphs: &[GlyphResult]) -> Result<()> {
                     num(m.gray_mae),
                     num(m.gray_rmse),
                     num(m.edge_bias),
+                    num(m.edge_tight),
+                    m.short_segments.to_string(),
                     m.contours.to_string(),
                     m.nodes.to_string(),
                     m.lines.to_string(),
@@ -649,7 +671,7 @@ fn write_csv(path: &Path, glyphs: &[GlyphResult]) -> Result<()> {
                 ]),
                 None => {
                     rec.push("failed".to_string());
-                    rec.extend(std::iter::repeat_n(String::new(), 10));
+                    rec.extend(std::iter::repeat_n(String::new(), 12));
                 }
             }
             rec.push(o.ms.map(|v| format!("{v:.3}")).unwrap_or_default());
@@ -1133,7 +1155,7 @@ mod tests {
 
         let mut rows = csv::Reader::from_path(&csv).unwrap();
         let header = rows.headers().unwrap().clone();
-        assert_eq!(header.len(), 25);
+        assert_eq!(header.len(), 27);
         let records: Vec<csv::StringRecord> = rows.records().map(|r| r.unwrap()).collect();
         assert_eq!(records.len(), 6);
         let col = |name: &str| header.iter().position(|h| h == name).unwrap();
