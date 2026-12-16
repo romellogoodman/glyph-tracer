@@ -13,7 +13,7 @@
 //! for speed changed nothing else: the two files must be identical.
 
 use glyph_tracer::kurbo::PathEl;
-use glyph_tracer::{TraceOptions, contour, fit, gray::Gray, trace_glyph};
+use glyph_tracer::{TraceOptions, contour, fit, gray::Gray, refine, trace_glyph};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -72,10 +72,12 @@ fn main() {
     let corpus = corpus.unwrap_or_else(|| PathBuf::from("corpus"));
     let glyphs = load(&corpus);
     let opts = TraceOptions::default();
+    let unrefined = TraceOptions { refine: refine::RefineOptions { enabled: false, ..opts.refine.clone() }, ..opts.clone() };
 
-    const STAGES: usize = 3 + fit::PASSES.len() + 1;
+    const STAGES: usize = 3 + fit::PASSES.len() + 2;
     let mut names = vec!["levels".to_string(), "blur".to_string(), "marching squares".to_string()];
     names.extend(fit::PASSES.iter().map(|p| format!("fit: {p:?}").to_lowercase()));
+    names.push("refine".to_string());
     names.push("mask filter, assembly".to_string());
 
     // Per glyph: every stage, then the whole trace.
@@ -83,6 +85,7 @@ fn main() {
     let mut dump = String::new();
     for g in &glyphs {
         let mut best = [Duration::MAX; STAGES + 1];
+        let fitted = trace_glyph(&g.img, g.mask.as_ref(), &unrefined);
         for _ in 0..repeats.max(1) {
             let (_, levels) = timed(|| g.img.levels());
             let (_, blur) = timed(|| g.img.blur(opts.contour.blur_sigma));
@@ -90,16 +93,19 @@ fn main() {
             fit::pass_times();
             let (_, whole) = timed(|| trace_glyph(&g.img, g.mask.as_ref(), &opts));
             let passes = fit::pass_times();
+            let (_, refining) =
+                timed(|| refine::refine(&fitted.path, &g.img, g.mask.as_ref(), fitted.level, &opts.refine));
             let mut run = [Duration::ZERO; STAGES + 1];
             run[0] = levels;
             run[1] = blur;
             run[2] = contour.saturating_sub(levels + blur);
-            let mut fitted = Duration::ZERO;
+            let mut fitting = Duration::ZERO;
             for (k, p) in fit::PASSES.iter().enumerate() {
                 run[3 + k] = passes[*p as usize];
-                fitted += passes[*p as usize];
+                fitting += passes[*p as usize];
             }
-            run[STAGES - 1] = whole.saturating_sub(contour + fitted);
+            run[STAGES - 2] = refining;
+            run[STAGES - 1] = whole.saturating_sub(contour + fitting + refining);
             run[STAGES] = whole;
             for (b, r) in best.iter_mut().zip(run) {
                 keep(b, r);
