@@ -90,6 +90,13 @@ checked on the 8 held out, where it does as well: scan error 0.0366 against
 potrace's 0.0447, closer on 99% of letters, 21.4 points against 33.5.
 `hillclimb/log.md` records every change that was tried, kept or thrown out.
 
+In Phantom Foundry itself, all 87,279 letters of 1,179 built faces were
+retraced on 16 December 2026. glyph-tracer's traces carry 21% fewer on-curve
+points than potrace's across the library (2.58 million against 3.28 million)
+and fewer on 90% of letters. Four cuts it found no letter in, slivers of
+page-edge shadow, fall back to potrace there. That run measures points only:
+closeness is scored on the test corpus above.
+
 Tracing one letter takes about a millisecond on one core (the 1,462 letters
 average 0.9 to 1.7 ms each depending on what else the machine is doing), so a
 whole face is traced in well under a second.
