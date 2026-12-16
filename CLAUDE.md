@@ -1,0 +1,53 @@
+# glyph-tracer
+
+A Rust CLI that traces one printed letter from a grayscale scan crop into a
+Bézier outline a type designer can pick up. It is a glyph version of
+[potrace](https://potrace.sourceforge.net/), written for
+[Phantom Foundry](https://github.com/romellogoodman/phantom-foundry) and tested
+against that project's scans with potrace as the control.
+
+## Why
+
+potrace only sees black and white, knows nothing about type, and places points
+wherever its polygon fell. glyph-tracer reads the ink edge from the gray values
+and draws the way type is drawn: points at extrema, horizontal and vertical
+handles, straight stems as lines, hard corners kept hard.
+
+One rule outranks every metric: **trace what was printed.** No model draws a
+letterform, and no stage decides what a letter is supposed to look like. Worn
+sorts, ink spread and broken hairlines are traced as they are. A change that
+improves a score by smoothing the page into an ideal letter is a regression.
+
+## What
+
+One crate, a library plus the `glyph-tracer` binary. Each stage is a module
+whose contract is in its doc comments; `src/lib.rs` lists them and fixes the
+coordinate system (image space, y down, pixel centers at +0.5).
+
+```
+gray → contour → fit → svg          trace: scan crop to outline
+            raster, potrace → eval  scoring: both tracers against the scan
+```
+
+- `src/lib.rs` — `trace_glyph`, the whole pipeline in one call.
+- `src/main.rs` — the CLI: `trace` (one crop) and `eval` (a corpus).
+- `scripts/corpus.py` — builds the test corpus from a Phantom Foundry checkout.
+- `corpus/` — the test set. Not committed; rebuilt by the script.
+
+## How
+
+- Build and test: `cargo build --release`, `cargo test`.
+- Judge a tracing change on the corpus, never on unit tests alone:
+  `cargo run --release -- eval corpus/ --csv out/scores.csv --sheet out/sheet.html`.
+  Read the summary against the potrace rows, then open the sheet and look at
+  the worst glyphs. Numbers can improve while letters get worse.
+- `eval` needs `potrace` on PATH (`brew install potrace`).
+- No code from potrace or any other GPL source goes into this repo. It is MIT.
+- Not published to crates.io or npm.
+
+## Read when relevant
+
+- `agent_docs/architecture.md` — the stages, the design decisions behind them,
+  and what is deliberately left out. Read before changing `contour` or `fit`.
+- `agent_docs/corpus.md` — the corpus layout and how to build it.
+- `agent_docs/eval.md` — what each metric measures and what it can't tell you.
