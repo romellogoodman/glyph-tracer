@@ -52,6 +52,13 @@ const SHALLOW_LOSS: f64 = 1.2;
 const SLIVER: f64 = 1.0;
 const STRAIGHT: f64 = 0.1;
 
+/// The edge beyond a corner's rounding is taken from a stretch that says
+/// where it is at the corner to within this fraction of the tolerance
+/// (one standard error)...
+const ROUNDING_FIT: f64 = 0.25;
+/// ...which is drawn on this many pixels past the corner's vertex.
+const ROUNDING_REACH: f64 = 4.0;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum KnotKind {
     /// A hard corner.
@@ -287,6 +294,10 @@ impl Fitter<'_> {
                         toward(apex, target, limit)
                     }
                 };
+                // Where a curve side of this corner would run if the scan
+                // had not rounded the corner.
+                let curve_in = || self.beyond_rounding(pieces[prev(i)].i0, pieces[prev(i)].i1, false);
+                let curve_out = || self.beyond_rounding(pieces[i].i0, pieces[i].i1, true);
                 let (pos, kind) = match (pieces[prev(i)].line(), pieces[i].line()) {
                     // A scan rounds every corner a little, and the lines
                     // either side know better where it was.
@@ -297,13 +308,32 @@ impl Fitter<'_> {
                     }
                     (Some(l), None) | (None, Some(l)) => {
                         if hard {
-                            (sharpen(l.project(apex)), KnotKind::Corner)
+                            // On the line, and along it towards where the
+                            // curve on the other side would have met it.
+                            let on_line = sharpen(l.project(apex));
+                            let ext = if pieces[i].line().is_some() { curve_in() } else { curve_out() };
+                            let met = ext.and_then(|e| meets_line(&e, &l));
+                            let pos = match met {
+                                Some(target) if !settled[idx % r.n] && on_line.distance(l.project(apex)) < 1e-9 => {
+                                    let left = (room().powi(2) - on_line.distance_squared(apex)).max(0.0).sqrt();
+                                    toward(on_line, l.project(target), left)
+                                }
+                                _ => on_line,
+                            };
+                            (pos, KnotKind::Corner)
                         } else {
                             // A line flowing into a curve ends on the line.
                             (toward(apex, l.project(apex), KNOT_SLACK * tol), KnotKind::LineEnd)
                         }
                     }
-                    (None, None) => (apex, KnotKind::Corner),
+                    (None, None) => {
+                        let met = if is_corner[idx % r.n] && !settled[idx % r.n] {
+                            curve_in().zip(curve_out()).and_then(|(e1, e2)| meets(&e1, &e2))
+                        } else {
+                            None
+                        };
+                        (met.map_or(apex, |target| toward(apex, target, room())), KnotKind::Corner)
+                    }
                 };
                 let moved = pos.distance(apex);
                 let bonus = if kind == KnotKind::Corner { (moved - tol).max(0.0) } else { 0.0 };
@@ -328,6 +358,114 @@ impl Fitter<'_> {
         let n = self.ring.n;
         let d = (kb.i + 3 * n - ka.i) % n;
         ka.i + if d == 0 { n } else { d }
+    }
+
+    /// The edge of the curve piece `a..=b` as it runs up to the corner at one
+    /// of its ends (`a` when `forward`), judged without the vertices within
+    /// `trim` of that corner, where the scan rounds it: a parabola through
+    /// the stretch beyond them, drawn on towards and past the corner as
+    /// points a quarter pixel apart. `None` when no stretch of the piece is
+    /// that simple.
+    fn beyond_rounding(&self, a: usize, b: usize, forward: bool) -> Option<Vec<Point>> {
+        let r = &self.ring;
+        let whole = r.s[b] - r.s[a];
+        let limit = ROUNDING_FIT * self.opts.tolerance;
+        let mut tried = usize::MAX;
+        for reach in [8.0, 4.0, 2.0] {
+            // The vertices from `trim` to `reach` windows further in.
+            let far = self.trim + (reach * self.w).min(whole - 2.0 * self.trim);
+            let (lo, hi) = if forward {
+                (r.idx_ge(r.s[a] + self.trim).min(b), r.idx_le(r.s[a] + far).max(a))
+            } else {
+                (r.idx_ge(r.s[b] - far).min(b), r.idx_le(r.s[b] - self.trim).max(a))
+            };
+            if hi < lo + 4 || hi - lo == tried {
+                continue;
+            }
+            tried = hi - lo;
+            // Offsets across the chord as a quadratic in the position along
+            // it, measured from the vertex nearest the corner.
+            let (near, end) = if forward { (lo, hi) } else { (hi, lo) };
+            let Some(d) = unit(r.p[end] - r.p[near]) else { continue };
+            let half = 0.5 * r.p[near].distance(r.p[end]);
+            let coords = |q: Point| (d.dot(q - r.p[near]) / half, d.cross(q - r.p[near]));
+            let mut m = [[0.0; 3]; 3];
+            let mut v = [0.0; 3];
+            for q in &r.p[lo..=hi] {
+                let (t, e) = coords(*q);
+                let pow = [1.0, t, t * t];
+                for row in 0..3 {
+                    for col in 0..3 {
+                        m[row][col] += pow[row] * pow[col];
+                    }
+                    v[row] += pow[row] * e;
+                }
+            }
+            let Some(c) = solve(m, v, 3) else { continue };
+            let at = |t: f64| c[0] + c[1] * t + c[2] * t * t;
+            // How well the stretch pins the edge down at the corner: the
+            // scatter about the parabola, times what the fit makes of it
+            // that far beyond its points.
+            let depth = if forward { r.s[near] - r.s[a] } else { r.s[b] - r.s[near] };
+            let x = -depth / half;
+            let pow = [1.0, x, x * x];
+            let Some(z) = solve(m, pow, 3) else { continue };
+            let rss: f64 = r.p[lo..=hi].iter().map(|q| (coords(*q).1 - at(coords(*q).0)).powi(2)).sum();
+            let spread = (0..3).map(|k| pow[k] * z[k]).sum::<f64>().max(0.0);
+            if !((rss / (hi - lo - 2) as f64 * spread).sqrt() <= limit) {
+                continue;
+            }
+            let normal = Vec2::new(-d.y, d.x);
+            let steps = ((depth + ROUNDING_REACH) / 0.25).ceil() as usize;
+            return Some(
+                (0..=steps)
+                    .map(|k| {
+                        let x = -0.25 * k as f64;
+                        r.p[near] + d * x + normal * at(x / half)
+                    })
+                    .collect(),
+            );
+        }
+        None
+    }
+
+    /// How many vertices at each end of the stretch from `ka` to `kb`
+    /// (vertex `b`) lie in the rounding of a corner there. A curve is fitted
+    /// without them, as a line is; the invariant is still asked of them.
+    fn rounded(&self, ka: &Knot, kb: &Knot, b: usize) -> (usize, usize) {
+        let r = &self.ring;
+        let last = if kb.on { b - 1 } else { b };
+        let hard = |k: &Knot| k.kind == KnotKind::Corner && k.tan.is_none() && k.on;
+        let head = if hard(ka) { (ka.i + 1..=last).take_while(|&j| r.s[j] - r.s[ka.i] < self.trim).count() } else { 0 };
+        let tail = if hard(kb) { (ka.i + 1..=last).rev().take_while(|&j| r.s[b] - r.s[j] < self.trim).count() } else { 0 };
+        if head + tail + 3 > last - ka.i { (0, 0) } else { (head, tail) }
+    }
+
+    /// One cubic through `pts` (the stretch from `ka` to `kb`), fitted
+    /// without the first `skip.0` and the last `skip.1` points between the ends.
+    fn fit_without(&self, pts: &[Point], skip: (usize, usize), ka: &Knot, kb: &Knot) -> Trial {
+        let n = pts.len();
+        let mut q = Vec::with_capacity(n);
+        q.push(pts[0]);
+        q.extend_from_slice(&pts[1 + skip.0..n - 1 - skip.1]);
+        q.push(pts[n - 1]);
+        let (cubic, err, at) = fit_one(self.opts.tolerance, self.w, &q, ka.tan, kb.tan);
+        (cubic, err, if at == 0 { 0 } else { (at + skip.0).min(n - 1) })
+    }
+
+    /// The cubic for the stretch from `ka` to `kb` if one holds: fitted
+    /// without the rounding of a corner at its ends, or failing that to
+    /// every vertex.
+    fn fit_held(&self, ka: &Knot, kb: &Knot, b: usize, pts: &[Point]) -> Option<(Shape, Cubic)> {
+        let skip = self.rounded(ka, kb, b);
+        if skip != (0, 0) {
+            let trial = self.fit_without(pts, skip, ka, kb);
+            if let Some(shape) = self.accept(&trial, ka, kb, b) {
+                return Some((shape, trial.0));
+            }
+        }
+        let trial = fit_one(self.opts.tolerance, self.w, pts, ka.tan, kb.tan);
+        self.accept(&trial, ka, kb, b).map(|shape| (shape, trial.0))
     }
 
     /// The points a curve from `ka` to `kb` (vertex `b`) is fitted to: the
@@ -524,6 +662,13 @@ impl Fitter<'_> {
     }
 
     fn fit_rec(&self, ka: Knot, kb: Knot, b: usize, pts: &[Point], trial: Trial, nodes: &mut Vec<Node>) {
+        let skip = self.rounded(&ka, &kb, b);
+        if skip != (0, 0)
+            && let Some(shape) = self.accept(&self.fit_without(pts, skip, &ka, &kb), &ka, &kb, b)
+        {
+            nodes.push(Node { knot: ka, shape });
+            return;
+        }
         if let Some(shape) = self.accept(&trial, &ka, &kb, b) {
             nodes.push(Node { knot: ka, shape });
             return;
@@ -676,7 +821,7 @@ impl Fitter<'_> {
             let shape = if pts.len() < 3 {
                 self.tiny(from, to, z)
             } else {
-                self.accept(&fit_one(self.opts.tolerance, self.w, &pts, from.tan, to.tan), from, to, z)?
+                self.fit_held(from, to, z, &pts)?.0
             };
             let Shape::Cubic(c1, c2) = shape else { return None };
             let whole = Cubic { p: [from.pos, c1, c2, to.pos] };
@@ -717,7 +862,6 @@ impl Fitter<'_> {
     /// One step of `merge`: the list with knots `k .. k+r-1` taken out, if
     /// they can be.
     fn merge_at(&self, nodes: &[Node], k: usize, r: usize) -> Option<Vec<Node>> {
-        let tol = self.opts.tolerance;
         let len = nodes.len();
         let removable = |k: &Knot| matches!(k.kind, KnotKind::Split | KnotKind::Extremum);
             let at = |j: usize| (k + j) % len;
@@ -771,9 +915,8 @@ impl Fitter<'_> {
             if !curves && let Some(next) = self.line_across(nodes, before, r, limit) {
                 return Some(next);
             }
-            let trial = fit_one(tol, self.w, &pts, ka.tan, kb.tan);
-            let Some(shape) = self.accept(&trial, &ka, &kb, b) else { return None };
-            if sum_sq(&pts, &trial.0) > limit * pts.len() as f64 {
+            let Some((shape, cubic)) = self.fit_held(&ka, &kb, b, &pts) else { return None };
+            if sum_sq(&pts, &cubic) > limit * pts.len() as f64 {
                 return None;
             }
             let mut piece = vec![Node { knot: ka, shape }, Node { knot: kb, shape: Shape::Line }];
@@ -887,6 +1030,38 @@ impl Fitter<'_> {
             nodes.rotate_left(first);
         }
     }
+}
+
+/// Where the points `ext` (see `beyond_rounding`), taken in order, first cross the line.
+fn meets_line(ext: &[Point], l: &LineFit) -> Option<Point> {
+    ext.windows(2).find_map(|w| {
+        let (e0, e1) = (l.offset(w[0]), l.offset(w[1]));
+        // Closer than 10 degrees to parallel they meet too far away to trust.
+        let steep = unit(w[1] - w[0]).is_some_and(|d| d.cross(l.d).abs() >= 0.17);
+        (e0 * e1 <= 0.0 && e0 != e1 && steep).then(|| w[0] + (w[1] - w[0]) * (e0 / (e0 - e1)))
+    })
+}
+
+/// Where two such runs of points first cross each other.
+fn meets(a: &[Point], b: &[Point]) -> Option<Point> {
+    let mut best: Option<(usize, Point)> = None;
+    for (i, u) in a.windows(2).enumerate() {
+        for (j, v) in b.windows(2).enumerate() {
+            if best.is_some_and(|(k, _)| i + j >= k) {
+                break;
+            }
+            let (du, dv) = (u[1] - u[0], v[1] - v[0]);
+            let cross = du.cross(dv);
+            if cross.abs() < 0.17 * du.hypot() * dv.hypot() {
+                continue;
+            }
+            let (s, t) = ((v[0] - u[0]).cross(dv) / cross, (v[0] - u[0]).cross(du) / cross);
+            if (0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&t) {
+                best = Some((i + j, u[0] + du * s));
+            }
+        }
+    }
+    best.map(|(_, p)| p)
 }
 
 /// A knot no pass may take out.

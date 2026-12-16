@@ -1131,13 +1131,14 @@ fn dump_knots() {
                 outline::Shape::Cubic(a, b) => format!("cubic ({:.1} {:.1}) ({:.1} {:.1})", a.x, a.y, b.x, b.y),
             };
             eprintln!(
-                "  {k:3} {:9} v{:5} ({:7.2} {:7.2}) bonus {:.2} len {:6.1} {shape}",
+                "  {k:3} {:9} v{:5} ({:7.2} {:7.2}) bonus {:.2} len {:6.1} vtol {:.2} {shape}",
                 format!("{:?}", x.knot.kind),
                 x.knot.i,
                 x.knot.pos.x,
                 x.knot.pos.y,
                 x.knot.bonus,
                 x.knot.pos.distance(next),
+                fitter.vtol[x.knot.i % fitter.ring.n],
             );
         }
     }
@@ -1169,4 +1170,93 @@ fn a_sharpened_corner_has_its_room_as_far_as_the_apex() {
     assert!(fitter.holds(&Shape::Line, &ka, &kb, 100));
     // Without the allowance the same line does not hold.
     assert!(!fitter.holds(&Shape::Line, &Knot { bonus: 0.0, ..ka }, &kb, 100));
+}
+
+/// A tool for reading the corpus: one line per segment shorter than 2 px on
+/// the faces that are not held out (`hillclimb/split.txt`), with the kinds of
+/// the knots at its ends and the shapes around it.
+/// `GLYPH_TRACER_CORPUS=corpus cargo test --release survey_short -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn survey_short() {
+    let Ok(root) = std::env::var("GLYPH_TRACER_CORPUS") else { return };
+    let root = std::path::Path::new(&root);
+    let split = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/hillclimb/split.txt")).expect("split.txt");
+    let held: Vec<&str> = split.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
+    let index = std::fs::read_to_string(root.join("index.csv")).expect("index.csv");
+    let opts = crate::TraceOptions::default();
+    for line in index.lines().skip(1) {
+        let cols: Vec<&str> = line.split(',').collect();
+        let (face, dir) = (cols[0], cols[2]);
+        if held.contains(&face) {
+            continue;
+        }
+        let Ok(gray) = crate::gray::Gray::load(&root.join(dir).join("gray.png")) else { continue };
+        let Ok(mask) = crate::gray::Gray::load(&root.join(dir).join("mask.png")) else { continue };
+        let found = crate::contour::trace(&gray, &opts.contour);
+        let kept: Vec<Vec<Point>> = found.polylines.into_iter().filter(|p| crate::mostly_inside(p, &mask)).collect();
+        let scale = opts.fit.scale(glyph_size(&kept));
+        let cleaned: Vec<Vec<Point>> = kept.iter().map(|c| clean(c)).collect();
+        let near = geom::Neighbours::new(&cleaned);
+        for (id, pts) in cleaned.iter().enumerate() {
+            if pts.len() < 3 {
+                continue;
+            }
+            let fitter = Fitter::new(pts, &scale, &near, id);
+            let Some(nodes) = fitter.run() else { continue };
+            let len = nodes.len();
+            let name = |s: &outline::Shape| if matches!(s, outline::Shape::Line) { "L" } else { "C" };
+            for k in 0..len {
+                let (a, b) = (&nodes[k], &nodes[(k + 1) % len]);
+                let d = a.knot.pos.distance(b.knot.pos);
+                if d >= 2.0 {
+                    continue;
+                }
+                let prev = &nodes[(k + len - 1) % len];
+                eprintln!(
+                    "SHORT\t{dir}\t{id}\t{:?}\t{:?}\t{}{}{}\t{d:.2}\t{:.1},{:.1}\tthin {:.2}",
+                    a.knot.kind,
+                    b.knot.kind,
+                    name(&prev.shape),
+                    name(&a.shape),
+                    name(&b.shape),
+                    a.knot.pos.x,
+                    a.knot.pos.y,
+                    fitter.vtol[a.knot.i % fitter.ring.n],
+                );
+                // The extremum's overshoot past the other knot, along its axis.
+                let (e, o) = if a.knot.kind == outline::KnotKind::Extremum { (a, b) } else { (b, a) };
+                if let (outline::KnotKind::Extremum, Some(t)) = (e.knot.kind, e.knot.tan) {
+                    let over = if t.x.abs() > 0.5 { (e.knot.pos.y - o.knot.pos.y).abs() } else { (e.knot.pos.x - o.knot.pos.x).abs() };
+                    let apex = fitter.ring.p[o.knot.i % fitter.ring.n];
+                    eprintln!("OVER\t{dir}\t{:?}\t{d:.2}\t{over:.3}\tbonus {:.2}\tmoved {:.2}", o.knot.kind, o.knot.bonus, o.knot.pos.distance(apex));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_corner_between_a_line_and_a_curve_goes_where_they_would_meet() {
+    // A half disc: the arc leaves the straight side at right angles, level
+    // at both corners, and the scan has rounded both. The corner belongs
+    // where the arc, read beyond the rounding, meets the side, not on the
+    // rounded polyline; and a curve fitted without the rounding leaves the
+    // corner level, so no extra point is needed a pixel further on to mark
+    // the top and the bottom of the arc.
+    let fine = outline((50.0, 20.0), &[A(50.0, 120.0, 100.0, -FRAC_PI_2, FRAC_PI_2), L(50.0, 20.0)]);
+    for seed in [3, 4, 5] {
+        let poly = soften(&sample(&fine, 0.05, seed), 6);
+        let path = fit(&poly, &FitOptions { tolerance: Some(0.8), ..FitOptions::default() });
+        assert_valid(&path);
+        let found = corners(&path);
+        assert_eq!(found.len(), 2, "{found:?}");
+        for truth in [Point::new(50.0, 20.0), Point::new(50.0, 220.0)] {
+            let apex = poly.iter().map(|p| p.distance(truth)).fold(f64::MAX, f64::min);
+            let got = found.iter().map(|p| p.distance(truth)).fold(f64::MAX, f64::min);
+            assert!(apex > 0.7 && got < 0.35, "the polyline comes within {apex:.2} px of the corner, the outline's corner {got:.2}");
+        }
+        let short = segs(&path).iter().filter(|s| s.start().distance(s.end()) < 2.0).count();
+        assert_eq!((counts(&path), short), ((1, 2), 0), "{path:?}");
+    }
 }
