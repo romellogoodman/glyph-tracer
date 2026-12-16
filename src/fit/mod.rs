@@ -261,6 +261,16 @@ impl<'a> Fitter<'a> {
         let vtol = (0..ring.n)
             .map(|i| opts.tolerance.min(part * near.across(id, i, opts.tolerance / part)).max(THIN_MIN.min(opts.tolerance)))
             .collect();
+        // The cap changes abruptly where a hairline ends or meets a stem:
+        // average it over a window of arc either side.
+        let raw: Vec<f64> = vtol;
+        let vtol = (0..ring.n)
+            .map(|i| {
+                let s = ring.s[ring.n + i];
+                let (lo, hi) = (ring.idx_ge(s - w), ring.idx_le(s + w));
+                (lo..=hi).map(|j| raw[j % ring.n]).sum::<f64>() / (hi + 1 - lo) as f64
+            })
+            .collect();
         Fitter {
             vtol,
             w,
