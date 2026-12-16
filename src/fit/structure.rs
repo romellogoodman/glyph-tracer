@@ -103,9 +103,7 @@ impl Fitter<'_> {
             let sa = r.s[apex];
             let t = r.turn_at(sa, w);
             let around = 0.5 * (r.turn_at(sa - w, w) + r.turn_at(sa + w, w));
-            // A stroke end narrower than the window turns right round within
-            // it: round or blunt, there is no telling, and no corner.
-            if t >= self.opts.corner_angle && t - around >= CORNER_PROMINENCE * t && t < 150.0 {
+            if t >= self.opts.corner_angle && t - around >= CORNER_PROMINENCE * t {
                 corners.push(apex % n);
             }
         }
