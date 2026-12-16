@@ -29,8 +29,8 @@ pub struct Traced<'a> {
     pub path: &'a BezPath,
     /// On-curve points, for the caption.
     pub points: usize,
-    /// Edge error (`eval::Metrics::gray_mae`), for the caption.
-    pub edge_error: f64,
+    /// Scan error (`eval::Metrics::scan_error`), for the caption.
+    pub scan_error: f64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -167,7 +167,7 @@ pub fn compare(scan: &Gray, potrace: &Traced, glyph_tracer: &Traced, opts: &Figu
             outline(&mut s, t.path, to_figure, color, 1.1, 1.0);
         }
         caption(&mut s, x, ph, 1, &format!("{} points", t.points));
-        caption(&mut s, x, ph, 2, &format!("edge error {:.4}", t.edge_error));
+        caption(&mut s, x, ph, 2, &format!("scan error {:.4}", t.scan_error));
         s += "</g>\n";
     }
 
@@ -413,8 +413,8 @@ mod tests {
     fn figure(opts: &FigureOptions) -> String {
         let square = Rect::new(10.0, 10.0, 30.0, 40.0).to_path(0.1);
         let round = kurbo::Ellipse::new((20.0, 25.0), (10.0, 15.0), 0.0).to_path(0.01);
-        let a = Traced { path: &square, points: 4, edge_error: 0.01 };
-        let b = Traced { path: &round, points: 4, edge_error: 0.2 };
+        let a = Traced { path: &square, points: 4, scan_error: 0.01 };
+        let b = Traced { path: &round, points: 4, scan_error: 0.2 };
         compare(&scan(), &a, &b, opts)
     }
 
@@ -451,7 +451,7 @@ mod tests {
         assert_eq!(svg.matches("<image ").count(), 1);
         assert_eq!(svg.matches("<use href=\"#scan\"").count(), 3);
         assert!(svg.contains("40 \u{00d7} 50 px"));
-        assert!(svg.contains("edge error 0.0100"));
+        assert!(svg.contains("scan error 0.0100"));
         // Nothing an <img> would refuse to load.
         assert!(!svg.contains("<script") && !svg.contains("http://fonts") && !svg.contains("@import"));
     }

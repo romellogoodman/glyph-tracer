@@ -32,7 +32,7 @@ figure() {
     glyph=$2
     shift 2
     "$bin" compare "$corpus/$glyph/gray.png" --mask "$corpus/$glyph/mask.png" --output "$out/$name.svg" --json "$@" |
-        sed -E 's/.*"glyphTracer":\{[^}]*"edgeError":([0-9.]{6})[^}]*"points":([0-9]+)\}.*"potrace":\{[^}]*"edgeError":([0-9.]{6})[^}]*"points":([0-9]+)\}.*/\2 \1 \4 \3/' |
+        sed -E 's/.*"glyphTracer":\{[^}]*"points":([0-9]+),"scanError":([0-9.]{6})[^}]*\}.*"potrace":\{[^}]*"points":([0-9]+),"scanError":([0-9.]{6})[^}]*\}.*/\1 \2 \3 \4/' |
         { read -r gp ge pp pe; printf '%-26s glyph-tracer %3s points %s   potrace %3s points %s\n' "$name" "$gp" "$ge" "$pp" "$pe"; }
 }
 
@@ -46,11 +46,11 @@ figure bodoni-book-g          bodoni-book-atf1917/g --detail 76,4,34,34
 # A heavy roman at 120 pt, with bowls and serifs, as points and as a solid shape.
 figure plymouth-B             plymouth/B_
 figure plymouth-B-fill        plymouth/B_ --fill
-# The same face where glyph-tracer's edge error is the higher of the two.
+# The same face where glyph-tracer's scan error is close to potrace's of the two.
 figure plymouth-G             plymouth/G_
 # Blackletter at 48 pt: hard corners and a hairline. glyph-tracer is not closer here.
 figure tudor-black-C          tudor-black-atf1897/C_ --detail 254,18,44,44
 # A script lowercase at 54 pt.
 figure french-script-d        french-script-atf1897/d.54pt
 # Wood type, eight line.
-figure wood-627-S             wood-627-class-o/S_.eight
+figure wood-266-S             wood-266-class-l/S_

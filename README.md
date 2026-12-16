@@ -33,7 +33,7 @@ The fourth panel is 30 scan pixels across.
 ![Four panels of a blackletter capital C. The scan with a box at the upper right corner of the letter; potrace's outline in orange, 69 points; glyph-tracer's in blue, 33 points; and the corner enlarged, where glyph-tracer's hard corner reaches about a pixel past the rounded tip of the ink and potrace's stops short of it.](docs/figures/tudor-black-C.svg)
 
 Tudor Black, 48 pt, from the same 1897 book. Not a win on closeness:
-glyph-tracer uses half the points, and its edge error is the higher of the two.
+glyph-tracer uses half the points, and its scan error is a hair higher (0.0412 against 0.0406).
 
 `scripts/figures.sh` redraws these and six more in `docs/figures/`.
 

@@ -120,3 +120,8 @@ Round 7 notes. On edge error (the biased measure) tolerance 1.0 with refine
 had looked free. On scan error it is not: every loosening costs closeness in
 every size bucket. The 0.8 px ceiling stays. Points have to come from better
 structure, not a looser fit.
+
+Leak closed: `scripts/figures.sh` drew one glyph of a test face
+(wood-627-class-o), and its one-line score was printed when the figures were
+redrawn. Nothing was tuned on it. The figure is now from a train face
+(wood-266-class-l), and figures are drawn from train faces only.

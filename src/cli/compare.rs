@@ -118,8 +118,8 @@ pub fn run(args: &CompareArgs, ui: &Ui) -> Result<()> {
     let theirs = score(&control, &img, &bilevel);
     let document = figure::compare(
         &img,
-        &Traced { path: &control, points: theirs.nodes, edge_error: theirs.gray_mae },
-        &Traced { path: &trace.path, points: ours.nodes, edge_error: ours.gray_mae },
+        &Traced { path: &control, points: theirs.nodes, scan_error: theirs.scan_error },
+        &Traced { path: &trace.path, points: ours.nodes, scan_error: ours.scan_error },
         &FigureOptions { fill: args.fill, detail },
     );
 
@@ -136,6 +136,7 @@ pub fn run(args: &CompareArgs, ui: &Ui) -> Result<()> {
                 "lines": m.lines,
                 "curves": m.curves,
                 "contours": m.contours,
+                "scanError": m.scan_error,
                 "edgeError": m.gray_mae,
             })
         };
@@ -160,7 +161,7 @@ pub fn run(args: &CompareArgs, ui: &Ui) -> Result<()> {
         // The figure is the answer: it goes to stdout alone, with nothing on stderr.
         None => super::ui::answer(&document)?,
         Some(path) => {
-            let line = |m: &Metrics| format!("{} points, edge error {:.4}", m.nodes, m.gray_mae);
+            let line = |m: &Metrics| format!("{} points, scan error {:.4}", m.nodes, m.scan_error);
             ui.done("Compared", &shown);
             ui.row("Output", &path.display().to_string());
             ui.row("Size", &format!("{} x {} px", img.width, img.height));
