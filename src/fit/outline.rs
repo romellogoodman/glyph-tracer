@@ -19,7 +19,7 @@ const SHARPEN_PART: f64 = 0.25;
 /// pixel from the one it has; it is left out when the curve passes its end
 /// points by less than this many pixels.
 const OVERSHOOT: f64 = 0.05;
-const CLOSE: f64 = 2.0;
+const CLOSE: f64 = 1.0;
 /// The extra room a sharpened corner is given fades out over this many times
 /// the distance it was moved.
 const SHARPEN_REACH: f64 = 4.0;

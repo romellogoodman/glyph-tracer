@@ -42,10 +42,10 @@ impl Default for FitOptions {
 }
 
 /// The automatic tolerance is this fraction of the glyph's size...
-pub const TOLERANCE_PER_SIZE: f64 = 0.0022;
+pub const TOLERANCE_PER_SIZE: f64 = 0.008;
 /// ...but never below or above these many pixels.
-pub const TOLERANCE_MIN: f64 = 0.3;
-pub const TOLERANCE_MAX: f64 = 1.0;
+pub const TOLERANCE_MIN: f64 = 0.4;
+pub const TOLERANCE_MAX: f64 = 0.8;
 /// The automatic line tolerance, as a fraction of the tolerance.
 pub const LINE_TOLERANCE_RATIO: f64 = 0.85;
 
@@ -80,7 +80,7 @@ impl FitOptions {
     /// Settle every length for a glyph of the given size. Explicit options win.
     pub fn scale(&self, size: f64) -> Scale {
         let size = if size.is_finite() { size.max(1.0) } else { 1.0 };
-        let auto = (TOLERANCE_PER_SIZE * size).clamp(TOLERANCE_MIN, TOLERANCE_MAX);
+        let auto = (env("GT_TPS", TOLERANCE_PER_SIZE) * size).clamp(env("GT_TMIN", TOLERANCE_MIN), env("GT_TMAX", TOLERANCE_MAX));
         let tolerance = self.tolerance.unwrap_or(auto).max(1e-3);
         let line_tolerance = self.line_tolerance.unwrap_or(LINE_TOLERANCE_RATIO * tolerance).max(0.0);
         Scale {
@@ -89,8 +89,8 @@ impl FitOptions {
             line_tolerance,
             corner_angle: self.corner_angle,
             extrema: self.extrema,
-            corner_window: env("GT_WINDOW", 3.5),
-            min_line_length: env("GT_MINLINE", 16.0),
+            corner_window: env("GT_WINDOW", 3.0),
+            min_line_length: (0.1 * size).clamp(24.0, 40.0),
             extrema_margin: 6.0,
         }
     }
