@@ -61,15 +61,15 @@ pub fn run(args: &TraceArgs, ui: &Ui) -> Result<()> {
     let opts = args.tuning.options("trace")?;
     let img = load(&args.input, "the image")?;
     let mask = args.mask.as_deref().map(|p| load(p, "the mask")).transpose()?;
-    if let Some(m) = &mask {
-        if (m.width, m.height) != (img.width, img.height) {
-            return Err(CliError::usage(
-                "invalid_arguments",
-                format!("Can't use --mask {} with {}. They are different sizes.", args.mask.as_ref().unwrap().display(), args.input.display()),
-            )
-            .row("Image", format!("{} x {} px", img.width, img.height))
-            .row("Mask", format!("{} x {} px", m.width, m.height)));
-        }
+    if let (Some(m), Some(mask_path)) = (&mask, &args.mask)
+        && (m.width, m.height) != (img.width, img.height)
+    {
+        return Err(CliError::usage(
+            "invalid_arguments",
+            format!("Can't use --mask {} with {}. They are different sizes.", mask_path.display(), args.input.display()),
+        )
+        .row("Image", format!("{} x {} px", img.width, img.height))
+        .row("Mask", format!("{} x {} px", m.width, m.height)));
     }
 
     let start = std::time::Instant::now();
