@@ -7,11 +7,19 @@ use super::geom::*;
 use super::structure::{Kind, Piece};
 use kurbo::{BezPath, PathEl, Point, Vec2};
 
-/// A corner may be put back sharp by at most this many pixels...
+/// A corner may be put back sharp when that moves it off the polyline by no
+/// more than the tolerance plus this many pixels...
 pub(super) const SHARPEN_MAX: f64 = 0.6;
-/// ...and by at most this fraction of the room there is around it: the
-/// distance to the next knot either way, and to the edge across the stroke.
-const SHARPEN_PART: f64 = 0.2;
+/// ...and by no more than this fraction of the room there is around it (the
+/// distance to the next knot either way, and to the edge across the stroke),
+/// unless the tolerance itself allows more.
+const SHARPEN_PART: f64 = 0.25;
+/// A curve that leaves a line or a corner already heading almost straight up,
+/// down or across has an extremum just inside it. A knot there would sit a
+/// pixel from the one it has; it is left out when the curve passes its end
+/// points by less than this many pixels.
+const OVERSHOOT: f64 = 0.05;
+const CLOSE: f64 = 2.0;
 /// The extra room a sharpened corner is given fades out over this many times
 /// the distance it was moved.
 const SHARPEN_REACH: f64 = 4.0;
@@ -100,56 +108,74 @@ impl Fitter<'_> {
             }
         }
 
-        // The structure is a proposal. A line that does not hold the
-        // invariant once its ends are settled is not a line: its stretch is
-        // given to the curve fitter instead, and the knots are settled again.
+        // The structure is a proposal; the polyline disposes. A corner that
+        // cannot be put back sharp within its allowance is a round corner:
+        // the lines either side are cut back to where the edge leaves them,
+        // and the bend between is left to the curve fitter. A line that does
+        // not hold the invariant once its ends are settled is not a line
+        // either. After each change the knots are settled again.
+        let mut settled = vec![false; n];
         let knots = loop {
-            if pieces.iter().all(|p| p.line().is_none()) && !pieces.iter().any(|p| is_corner[p.i0 % n]) {
-                pieces.clear();
-            }
+            pieces = self.join_curves(pieces, &is_corner);
             if pieces.is_empty() {
                 break Vec::new();
             }
-            let knots = self.knots(&pieces, &is_corner);
+            let (knots, partial) = self.knots(&pieces, &is_corner, &settled);
             let k = pieces.len();
-            let mut demoted = false;
-            for i in 0..k {
-                if pieces[i].line().is_some() && !self.holds(&Shape::Line, &knots[i], &knots[(i + 1) % k], pieces[i].i1) {
-                    pieces[i].kind = Kind::Curve;
-                    demoted = true;
+            let failed: Vec<bool> = (0..k)
+                .map(|i| {
+                    pieces[i].line().is_some()
+                        && !self.holds(&Shape::Line, &knots[i], &knots[(i + 1) % k], knots[i].i + pieces[i].i1 - pieces[i].i0)
+                })
+                .collect();
+            // A line that fails beside a corner that could only be sharpened
+            // part of the way: the corner is too round for a point.
+            let mut round = vec![false; k];
+            for i in (0..k).filter(|&i| failed[i]) {
+                round[i] |= partial[i];
+                round[(i + 1) % k] |= partial[(i + 1) % k];
+            }
+            if round.iter().any(|&r| r) {
+                let mut cut: Vec<(usize, usize)> = pieces.iter().map(|p| (p.i0, p.i1)).collect();
+                for i in (0..k).filter(|&i| round[i]) {
+                    let p = (i + k - 1) % k;
+                    let idx = pieces[i].i0 % n;
+                    settled[idx] = true;
+                    if let Some(lf) = pieces[p].line() {
+                        cut[p].1 = self.trim_end(pieces[p].i0, pieces[p].i1, &lf, false, pieces[p].i1);
+                    }
+                    if let Some(lf) = pieces[i].line() {
+                        cut[i].0 = self.trim_end(pieces[i].i0, pieces[i].i1, &lf, true, pieces[i].i0);
+                    }
+                    if pieces[p].line().is_some() && pieces[i].line().is_some() {
+                        is_corner[idx] = false;
+                    }
                 }
+                let mut next: Vec<Piece> = Vec::with_capacity(k + 4);
+                for (pc, &(s, e)) in pieces.iter().zip(&cut) {
+                    if e <= s + 1 || pc.line().is_none() {
+                        next.push(Piece { kind: Kind::Curve, ..*pc });
+                        continue;
+                    }
+                    if s > pc.i0 {
+                        next.push(Piece { i0: pc.i0, i1: s, kind: Kind::Curve });
+                    }
+                    next.push(Piece { i0: s, i1: e, kind: pc.kind });
+                    if e < pc.i1 {
+                        next.push(Piece { i0: e, i1: pc.i1, kind: Kind::Curve });
+                    }
+                }
+                pieces = next;
+                continue;
+            }
+            let mut demoted = false;
+            for i in (0..k).filter(|&i| failed[i]) {
+                pieces[i].kind = Kind::Curve;
+                demoted = true;
             }
             if !demoted {
                 break knots;
             }
-            // Two curves that meet where there is no corner are one curve.
-            let mut merged: Vec<Piece> = Vec::with_capacity(k);
-            for p in &pieces {
-                match merged.last_mut() {
-                    Some(last) if last.line().is_none() && p.line().is_none() && !is_corner[p.i0 % n] => last.i1 = p.i1,
-                    _ => merged.push(*p),
-                }
-            }
-            if merged.len() > 1 {
-                let (first, last) = (merged[0], merged[merged.len() - 1]);
-                if first.line().is_none() && last.line().is_none() && !is_corner[first.i0 % n] {
-                    // The last curve runs on through the start: begin the
-                    // list one piece later.
-                    let m = merged.len();
-                    merged[m - 1].i1 = first.i1;
-                    merged.remove(0);
-                    let m = merged.len();
-                    if merged[m - 1].i1 >= 2 * n {
-                        for p in &mut merged {
-                            p.i0 -= n;
-                            p.i1 -= n;
-                        }
-                    }
-                    // Keep the list in ascending order from its first piece.
-                    merged[m - 1].i1 = merged[0].i0 + n;
-                }
-            }
-            pieces = merged;
         };
 
         let mut nodes: Vec<Node> = Vec::new();
@@ -161,49 +187,101 @@ impl Fitter<'_> {
                 let (ka, kb) = (knots[i], knots[(i + 1) % k]);
                 match pieces[i].kind {
                     Kind::Line(_) => nodes.push(Node { knot: ka, shape: Shape::Line }),
-                    Kind::Curve => self.fit_curve(ka, kb, pieces[i].i1, &mut nodes),
+                    Kind::Curve => self.fit_curve(ka, kb, ka.i + pieces[i].i1 - pieces[i].i0, &mut nodes),
                 }
             }
         }
         if nodes.is_empty() {
             return None;
         }
+        // From here on a knot's vertex is counted from the start of the ring,
+        // and stretches are measured with `span`.
+        for x in nodes.iter_mut() {
+            x.knot.i %= n;
+        }
         if self.opts.extrema {
             nodes = self.split_extrema(nodes);
         }
         self.merge(&mut nodes);
+        if std::env::var("GT_DEBUG").is_ok() {
+            let count = |kind: KnotKind| nodes.iter().filter(|x| x.knot.kind == kind).count();
+            let lines = nodes.iter().filter(|x| matches!(x.shape, Shape::Line)).count();
+            eprintln!("KINDS corner {} lineend {} extremum {} split {} lines {} total {}", count(KnotKind::Corner), count(KnotKind::LineEnd), count(KnotKind::Extremum), count(KnotKind::Split), lines, nodes.len());
+        }
         Some(nodes)
     }
 
-    /// The knot at the start of every piece.
-    fn knots(&self, pieces: &[Piece], is_corner: &[bool]) -> Vec<Knot> {
+    /// Two curves that meet where there is no corner are one curve. Returns
+    /// the pieces in order from a boundary that is kept, or none at all when
+    /// the whole contour is one smooth curve.
+    fn join_curves(&self, pieces: Vec<Piece>, is_corner: &[bool]) -> Vec<Piece> {
+        let n = self.ring.n;
+        let k = pieces.len();
+        let kept = |i: usize| {
+            pieces[i].line().is_some() || pieces[(i + k - 1) % k].line().is_some() || is_corner[pieces[i].i0 % n]
+        };
+        let Some(first) = (0..k).find(|&i| kept(i)) else { return Vec::new() };
+        let mut out: Vec<Piece> = Vec::with_capacity(k);
+        let base = pieces[first].i0 % n;
+        let mut at = base;
+        for step in 0..k {
+            let i = (first + step) % k;
+            let len = pieces[i].i1 - pieces[i].i0;
+            if step > 0 && !kept(i) {
+                out.last_mut().expect("the first piece is kept").i1 += len;
+            } else {
+                out.push(Piece { i0: at, i1: at + len, kind: pieces[i].kind });
+            }
+            at += len;
+        }
+        debug_assert_eq!(at, base + n);
+        out
+    }
+
+    /// The knot at the start of every piece, and whether it is a corner that
+    /// could be sharpened only part of the way (see `run`).
+    fn knots(&self, pieces: &[Piece], is_corner: &[bool], settled: &[bool]) -> (Vec<Knot>, Vec<bool>) {
         let r = &self.ring;
         let k = pieces.len();
         let prev = |i: usize| (i + k - 1) % k;
-        let tol = self.opts.tolerance;
+        let mut round = vec![false; k];
         let mut knots: Vec<Knot> = (0..k)
             .map(|i| {
                 let idx = pieces[i].i0;
                 let apex = r.p[idx];
+                let tol = self.vtol[idx % r.n];
                 let hard = is_corner[idx % r.n] || (pieces[prev(i)].line().is_some() && pieces[i].line().is_some());
-                // How far this corner may be moved off the polyline.
+                // How far this corner may be moved off the polyline: a
+                // fraction of the room around it.
                 let room = || {
-                    let across = self.near.across(self.id, idx % r.n, SHARPEN_MAX / SHARPEN_PART);
+                    let most = tol + super::env("GT_SHARPEN", SHARPEN_MAX);
+                    let across = self.near.across(self.id, idx % r.n, most / SHARPEN_PART);
                     let before = apex.distance(r.p[pieces[prev(i)].i0]);
                     let after = apex.distance(r.p[pieces[i].i1]);
                     let side = |d: f64| if d > 1e-9 { d } else { f64::MAX };
-                    SHARPEN_MAX.min(SHARPEN_PART * across.min(side(before)).min(side(after)))
+                    most.min(tol.max(SHARPEN_PART * across.min(side(before)).min(side(after))))
+                };
+                let mut sharpen = |target: Point| {
+                    if settled[idx % r.n] {
+                        apex
+                    } else {
+                        // As far towards the target as the allowance goes.
+                        let limit = room();
+                        round[i] = apex.distance(target) > limit;
+                        toward(apex, target, limit)
+                    }
                 };
                 let (pos, kind) = match (pieces[prev(i)].line(), pieces[i].line()) {
                     // A scan rounds every corner a little, and the lines
                     // either side know better where it was.
                     (Some(l1), Some(l2)) => {
                         let target = l1.intersect(&l2).unwrap_or_else(|| l1.project(apex).midpoint(l2.project(apex)));
-                        (toward(apex, target, room()), KnotKind::Corner)
+
+                        (sharpen(target), KnotKind::Corner)
                     }
                     (Some(l), None) | (None, Some(l)) => {
                         if hard {
-                            (toward(apex, l.project(apex), room()), KnotKind::Corner)
+                            (sharpen(l.project(apex)), KnotKind::Corner)
                         } else {
                             // A line flowing into a curve ends on the line.
                             (toward(apex, l.project(apex), KNOT_SLACK * tol), KnotKind::LineEnd)
@@ -212,7 +290,7 @@ impl Fitter<'_> {
                     (None, None) => (apex, KnotKind::Corner),
                 };
                 let moved = pos.distance(apex);
-                let bonus = if kind == KnotKind::Corner && moved > KNOT_SLACK * tol { moved } else { 0.0 };
+                let bonus = if kind == KnotKind::Corner { (moved - tol).max(0.0) } else { 0.0 };
                 Knot { i: idx, on: true, pos, tan: None, kind, bonus }
             })
             .collect();
@@ -226,7 +304,7 @@ impl Fitter<'_> {
             let fallback = pieces[from].line().map(|l| l.d);
             knots[i].tan = unit(knots[to].pos - knots[from].pos).or(fallback);
         }
-        knots
+        (knots, round)
     }
 
     /// The end index of the stretch from knot `ka` to knot `kb`, going forward.
@@ -275,7 +353,6 @@ impl Fitter<'_> {
     pub(super) fn holds(&self, shape: &Shape, ka: &Knot, kb: &Knot, b: usize) -> bool {
         let r = &self.ring;
         let a = ka.i;
-        let tol = self.opts.tolerance;
         let c = match *shape {
             Shape::Line => {
                 let d = (kb.pos - ka.pos) / 3.0;
@@ -283,9 +360,11 @@ impl Fitter<'_> {
             }
             Shape::Cubic(c1, c2) => Cubic { p: [ka.pos, c1, c2, kb.pos] },
         };
-        let room = |p: Point| {
+        let n = r.n;
+        // The tolerance where the polyline is at vertex `j`, for the point `p`.
+        let room = |p: Point, j: usize| {
             let fade = |k: &Knot| if k.bonus > 0.0 { k.bonus - p.distance(k.pos) / SHARPEN_REACH } else { 0.0 };
-            tol + fade(ka).max(fade(kb)).max(0.0)
+            self.vtol[j % n] + fade(ka).max(fade(kb)).max(0.0)
         };
         // Polyline to outline: the nearest point of the shape to each vertex.
         let (last, hi) = if kb.on { (b - 1, b) } else { (b, b + 1) };
@@ -296,13 +375,13 @@ impl Fitter<'_> {
             let p = r.p[j];
             let guess = if total > 0.0 { (r.s[j] - r.s[a]) / total } else { 0.5 };
             let (t1, d1) = c.nearest(p, guess);
-            let (t, d) = if d1 <= room(p) {
+            let (t, d) = if d1 <= room(p, j) {
                 (t1, d1)
             } else {
                 let (t2, d2) = c.nearest(p, prev);
                 if d2 < d1 { (t2, d2) } else { (t1, d1) }
             };
-            if d > room(p) {
+            if d > room(p, j) {
                 return false;
             }
             ts.push(t);
@@ -317,7 +396,7 @@ impl Fitter<'_> {
             while j < last && ts[j - a] < t {
                 j += 1;
             }
-            let allowed = room(p);
+            let allowed = room(p, j).min(room(p, (j + 1).min(hi)));
             if self.distance_to_stretch(p, j.saturating_sub(3).max(a), (j + 3).min(hi)) > allowed
                 && self.distance_to_stretch(p, a, hi) > allowed
             {
@@ -343,7 +422,7 @@ impl Fitter<'_> {
                 if i <= cur.i || i + 1 >= b || e.after != e.before + 1 {
                     continue;
                 }
-                if self.distance_to_stretch(e.pos, i, i + 1) > KNOT_SLACK * self.opts.tolerance {
+                if self.distance_to_stretch(e.pos, i, i + 1) > KNOT_SLACK * self.vtol[i % self.ring.n] {
                     continue;
                 }
                 let k = Knot { i, on: false, pos: e.pos, tan: Some(e.dir), kind: KnotKind::Extremum, bonus: 0.0 };
@@ -370,7 +449,7 @@ impl Fitter<'_> {
                 if knots.last().is_some_and(|l| l.i >= i) {
                     continue;
                 }
-                if self.distance_to_stretch(e.pos, i, i + 1) > KNOT_SLACK * self.opts.tolerance {
+                if self.distance_to_stretch(e.pos, i, i + 1) > KNOT_SLACK * self.vtol[i % n] {
                     continue;
                 }
                 knots.push(Knot { i, on: false, pos: e.pos, tan: Some(e.dir), kind: KnotKind::Extremum, bonus: 0.0 });
@@ -448,14 +527,14 @@ impl Fitter<'_> {
             if choice.as_ref().is_some_and(|c| c.knot.i == i) {
                 continue;
             }
-            let reach = self.w.min(cum[k]).min(len - cum[k]);
+            let reach = (super::env("GT_TANFRAC", 0.0) * len).clamp(self.w, super::env("GT_TANMAX", 4.0) * self.w).min(cum[k]).min(len - cum[k]);
             let tangent = unit(point_at(pts, &cum, cum[k] + reach) - point_at(pts, &cum, cum[k] - reach))
                 .or_else(|| unit(pts[k + 1] - pts[k - 1]))
                 .or_else(|| unit(p3 - p0))
                 .unwrap_or(Vec2::new(1.0, 0.0));
             // The new on-curve point is not the vertex itself, noise and
             // all, but where its neighbours say the edge is.
-            let pos = smoothed(pts, &cum, k, reach, tangent, KNOT_SLACK * tol);
+            let pos = smoothed(pts, &cum, k, reach, tangent, KNOT_SLACK * self.vtol[i % self.ring.n]);
             let knot = Knot { i, on: true, pos, tan: Some(tangent), kind: KnotKind::Split, bonus: 0.0 };
             let mut left = pts[..=k].to_vec();
             left[k] = pos;
@@ -497,17 +576,20 @@ impl Fitter<'_> {
             let mut rest = Cubic { p: [node.knot.pos, c1, c2, kb.pos] };
             let mut ka = node.knot;
             let mut done = 0.0;
-            for (t, x_extremum) in interior_extrema(&rest) {
+            // The first polyline edge the next knot may lie on.
+            let mut lo = node.knot.i + 1;
+            for (t, x_extremum) in interior_extrema(&rest, (stays(&node.knot), stays(&kb))) {
                 // The polyline edge this knot lies on: the nearest one that
                 // leaves at least one vertex on each side.
-                if ka.i + 1 >= b {
+                if lo >= b {
                     break;
                 }
                 let (left, mut right) = rest.split((t - done) / (1.0 - done));
                 let mut left = left;
                 let pos = left.p[3];
                 let off = |j: usize| self.distance_to_stretch(pos, j, j + 1);
-                let i = (ka.i + 1..b).min_by(|&x, &y| off(x).total_cmp(&off(y))).unwrap_or(ka.i + 1);
+                let i = (lo..b).min_by(|&x, &y| off(x).total_cmp(&off(y))).unwrap_or(lo);
+                lo = i + 1;
                 let going = right.p[1] - pos;
                 let dir = if x_extremum {
                     left.p[2].x = pos.x;
@@ -519,7 +601,7 @@ impl Fitter<'_> {
                     Vec2::new(if going.x < 0.0 { -1.0 } else { 1.0 }, 0.0)
                 };
                 out.push(Node { knot: ka, shape: Shape::Cubic(left.p[1], left.p[2]) });
-                ka = Knot { i, on: false, pos, tan: Some(dir), kind: KnotKind::Extremum, bonus: 0.0 };
+                ka = Knot { i: i % self.ring.n, on: false, pos, tan: Some(dir), kind: KnotKind::Extremum, bonus: 0.0 };
                 rest = right;
                 done = t;
             }
@@ -528,38 +610,88 @@ impl Fitter<'_> {
         out
     }
 
-    /// Take out every knot the outline can do without: a cut between two
-    /// curves goes when one cubic through both holds the invariant (and has
-    /// no extremum inside it).
+    /// Take out every knot the outline can do without. Up to three knots in
+    /// a row that are neither corners nor line ends go when one cubic across
+    /// them holds the invariant; that cubic is then cut at its own extrema,
+    /// and the change is kept if it leaves fewer knots than before. This is
+    /// what turns the ripples on a flat top into a single extremum.
     fn merge(&self, nodes: &mut Vec<Node>) {
         let tol = self.opts.tolerance;
+        let removable = |k: &Knot| matches!(k.kind, KnotKind::Split | KnotKind::Extremum);
         for _ in 0..4 {
             let mut changed = false;
             let mut k = 0;
-            while nodes.len() > 2 && k < nodes.len() {
+            while k < nodes.len() {
                 let len = nodes.len();
-                let p = (k + len - 1) % len;
-                let (ka, kb) = (nodes[p].knot, nodes[(k + 1) % len].knot);
-                let both_curves = matches!((nodes[p].shape, nodes[k].shape), (Shape::Cubic(..), Shape::Cubic(..)));
-                if nodes[k].knot.kind == KnotKind::Split && both_curves {
-                    let b = self.span(&ka, &kb);
-                    let pts = self.points(&ka, &kb, b);
-                    let trial = fit_one(tol, self.w, &pts, ka.tan, kb.tan);
-                    let plain = !self.opts.extrema || interior_extrema(&trial.0).is_empty();
-                    if plain && let Some(shape) = self.accept(&trial, &ka, &kb, b) {
-                        nodes[p].shape = shape;
-                        nodes.remove(k);
-                        changed = true;
+                let mut done = false;
+                for r in (1..=3usize).rev() {
+                    // Knots k .. k+r-1 go; the curve runs from the knot
+                    // before them to the knot after.
+                    if len < r + 2 {
                         continue;
                     }
+                    let at = |j: usize| (k + j) % len;
+                    let before = (k + len - 1) % len;
+                    if !(0..r).all(|j| removable(&nodes[at(j)].knot))
+                        || !(0..r).all(|j| matches!(nodes[at(j)].shape, Shape::Cubic(..)))
+                        || !matches!(nodes[before].shape, Shape::Cubic(..))
+                    {
+                        continue;
+                    }
+                    let (ka, kb) = (nodes[before].knot, nodes[at(r)].knot);
+                    let b = self.span(&ka, &kb);
+                    let pts = self.points(&ka, &kb, b);
+                    if pts.len() < 3 {
+                        continue;
+                    }
+                    let trial = fit_one(tol, self.w, &pts, ka.tan, kb.tan);
+                    let Some(shape) = self.accept(&trial, &ka, &kb, b) else { continue };
+                    let mut piece = vec![Node { knot: ka, shape }, Node { knot: kb, shape: Shape::Line }];
+                    if self.opts.extrema {
+                        piece = self.split_extrema(piece);
+                        piece.pop();
+                        // `split_extrema` treats its input as a ring: the
+                        // second node is only there to end the first.
+                        piece.retain(|x| x.knot.i != kb.i || x.knot.on != kb.on || x.knot.pos != kb.pos);
+                    } else {
+                        piece.pop();
+                    }
+                    if piece.len() - 1 >= r {
+                        continue;
+                    }
+                    // Replace nodes before, k .. k+r-1 by `piece`.
+                    let mut next: Vec<Node> = Vec::with_capacity(len);
+                    let start = at(r);
+                    for j in 0..len - r - 1 {
+                        next.push(nodes[(start + j) % len]);
+                    }
+                    next.extend(piece);
+                    *nodes = next;
+                    changed = true;
+                    done = true;
+                    break;
                 }
-                k += 1;
+                if done {
+                    // The list was rotated: start over on it.
+                    k = 0;
+                } else {
+                    k += 1;
+                }
             }
             if !changed {
                 break;
             }
         }
+        // Start the outline at a knot that stays, when there is one.
+        if let Some(first) = nodes.iter().position(|x| stays(&x.knot)) {
+            nodes.rotate_left(first);
+        }
     }
+}
+
+/// A knot no pass may take out.
+fn stays(k: &Knot) -> bool {
+    matches!(k.kind, KnotKind::Corner | KnotKind::LineEnd)
 }
 
 /// How far the curve gets from the straight line through its ends.
@@ -576,7 +708,9 @@ fn bulge(c: &Cubic) -> f64 {
 
 /// The x/y extrema inside a cubic that matter, in order of t. The flag says
 /// whether it is an extremum of x (the tangent is vertical there).
-fn interior_extrema(c: &Cubic) -> Vec<(f64, bool)> {
+/// `fixed` says, for the start and the end of the curve, whether the knot
+/// there has to stay (see `OVERSHOOT`).
+fn interior_extrema(c: &Cubic, fixed: (bool, bool)) -> Vec<(f64, bool)> {
     let mut out: Vec<(f64, bool)> = Vec::new();
     if bulge(c) < BULGE {
         return out;
@@ -600,7 +734,14 @@ fn interior_extrema(c: &Cubic) -> Vec<(f64, bool)> {
         }
         for t in roots {
             if t > EXTREMUM_END_T && t < 1.0 - EXTREMUM_END_T {
-                out.push((t, x_axis));
+                let at = c.eval(t);
+                let v = |p: Point| if x_axis { p.x } else { p.y };
+                let (lo, hi) = (v(c.p[0]).min(v(c.p[3])), v(c.p[0]).max(v(c.p[3])));
+                let slight = v(at) <= hi + OVERSHOOT && v(at) >= lo - OVERSHOOT;
+                let (end, is_fixed) = if t < 0.5 { (c.p[0], fixed.0) } else { (c.p[3], fixed.1) };
+                if !(slight && is_fixed && at.distance(end) < super::env("GT_CLOSE", CLOSE)) {
+                    out.push((t, x_axis));
+                }
             }
         }
     }

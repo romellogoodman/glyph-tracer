@@ -904,7 +904,7 @@ fn corpus_invariant() {
             // Past the tolerance is only allowed beside a sharpened corner,
             // and never by more than the sharpening limit.
             soft += usize::from(f.max(b) > tol + 1e-6);
-            hard += usize::from(f.max(b) > tol + super::outline::SHARPEN_MAX + 1e-6);
+            hard += usize::from(f.max(b) > tol + super::env("GT_SHARPEN", super::outline::SHARPEN_MAX) + 1e-6);
             if f - tol > worst_f.0 {
                 worst_f = (f - tol, format!("{dir} (tolerance {tol:.2})"));
             }

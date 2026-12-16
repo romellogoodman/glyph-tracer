@@ -49,6 +49,13 @@ pub const TOLERANCE_MAX: f64 = 1.0;
 /// The automatic line tolerance, as a fraction of the tolerance.
 pub const LINE_TOLERANCE_RATIO: f64 = 0.85;
 
+/// Where a stroke or a gap is thin the tolerance is no more than this
+/// fraction of its thickness...
+pub const THIN_PART: f64 = 0.15;
+/// ...but not less than this many pixels, which is about what the contour
+/// itself is good for.
+pub const THIN_MIN: f64 = 0.25;
+
 /// Every length the fitter works with, settled for one glyph.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scale {
@@ -143,6 +150,9 @@ struct Fitter<'a> {
     near: &'a geom::Neighbours,
     /// Which of the glyph's contours this is.
     id: usize,
+    /// The tolerance at every vertex: the glyph's, or less where the stroke
+    /// (or the gap) the vertex borders is thin.
+    vtol: Vec<f64>,
     /// Direction window (arc length either side).
     w: f64,
     /// Arc length next to a corner that is left out of line fits: the scan
@@ -167,7 +177,12 @@ impl<'a> Fitter<'a> {
         let size = glyph_size(std::slice::from_ref(&pts.to_vec()));
         let w = opts.corner_window.max(0.1).min(ring.len / 12.0);
         let lmin_corner = opts.min_line_length.max(2.0 * w);
+        let part = env("GT_THIN", THIN_PART);
+        let vtol = (0..ring.n)
+            .map(|i| opts.tolerance.min(part * near.across(id, i, opts.tolerance / part)).max(THIN_MIN.min(opts.tolerance)))
+            .collect();
         Fitter {
+            vtol,
             w,
             trim: 0.5 * w,
             attach: w,

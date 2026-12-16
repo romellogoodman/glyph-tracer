@@ -172,8 +172,9 @@ impl Fitter<'_> {
         );
         let lf = LineFit { c, d };
         let tol = self.opts.line_tolerance;
+        let stray = self.opts.tolerance.max(tol);
         let ok = mid.iter().all(|&i| lf.offset(r.p[i]).abs() <= tol)
-            && (a + 1..b).all(|i| lf.offset(r.p[i]).abs() <= 2.0 * tol);
+            && (a + 1..b).all(|i| lf.offset(r.p[i]).abs() <= stray);
         ok.then_some(lf)
     }
 
@@ -190,8 +191,9 @@ impl Fitter<'_> {
         let t1 = lf.d.dot(r.p[j] - lf.c);
         let (ta, tb) = (t0 + (t1 - t0) / 3.0, t0 + 2.0 * (t1 - t0) / 3.0);
         let (mut mid, mut nmid, mut out, mut nout) = (0.0, 0usize, 0.0, 0usize);
-        // A lone vertex may stray up to twice the tolerance (a speck of ink,
-        // a noisy pixel); two in a row, or more than a few in all, may not.
+        // A lone vertex may stray as far as the fitting tolerance (a speck of
+        // ink, a noisy pixel); two in a row, or more than a few in all, may not.
+        let stray = self.opts.tolerance.max(tol);
         let (mut strays, mut last_strayed, mut sq) = (0usize, false, 0.0);
         let (mut count, mut m) = (0usize, i);
         while m <= j {
@@ -207,7 +209,7 @@ impl Fitter<'_> {
             count += 1;
             let e = lf.d.cross(v);
             let strayed = e.abs() > tol;
-            if strayed && (last_strayed || e.abs() > 2.0 * tol) {
+            if strayed && (last_strayed || e.abs() > stray) {
                 return None;
             }
             strays += usize::from(strayed);
