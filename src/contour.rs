@@ -71,22 +71,13 @@ pub(crate) fn trace_counted(src: &Counted, opts: &ContourOptions) -> Contours {
         return Contours { level, polylines: Vec::new() };
     }
 
-    let blurred;
-    let field = if opts.blur_sigma > 0.0 {
-        blurred = img.blur(opts.blur_sigma);
-        &blurred
-    } else {
-        img
-    };
-
     // Padded sample grid: padded (x, y) is image pixel (x - 1, y - 1), whose
-    // sample sits at image position (x - 0.5, y - 0.5).
-    let (w, h) = (field.width, field.height);
+    // sample sits at image position (x - 0.5, y - 0.5). The blur writes
+    // straight into it (and copies the image when there is none to do).
+    let (w, h) = (img.width, img.height);
     let (pw, ph) = (w + 2, h + 2);
     let mut p = vec![0.0f32; pw * ph];
-    for y in 0..h {
-        p[(y + 1) * pw + 1..(y + 1) * pw + 1 + w].copy_from_slice(&field.ink[y * w..(y + 1) * w]);
-    }
+    img.blur_into(opts.blur_sigma, &mut p, pw, pw + 1);
 
     // Every grid edge has an id: 2 * (y * pw + x) for the horizontal edge from
     // sample (x, y) to (x + 1, y), and that plus 1 for the vertical edge from

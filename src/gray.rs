@@ -111,10 +111,25 @@ impl Gray {
     /// not finite returns a copy, and one larger than the image is taken as
     /// the image's longer side (past that there is nothing left to blur).
     pub fn blur(&self, sigma: f32) -> Gray {
-        if !(sigma > 0.0 && sigma.is_finite()) || self.ink.is_empty() {
-            return self.clone();
+        let mut out = vec![0.0f32; self.ink.len()];
+        self.blur_into(sigma, &mut out, self.width, 0);
+        Gray { width: self.width, height: self.height, ink: out }
+    }
+
+    /// [`Gray::blur`], written into a larger image: row `y` goes to
+    /// `dst[origin + y * stride..]`. `dst` must hold zeros there.
+    pub(crate) fn blur_into(&self, sigma: f32, dst: &mut [f32], stride: usize, origin: usize) {
+        let (w, h) = (self.width, self.height);
+        if self.ink.is_empty() {
+            return;
         }
-        let sigma = sigma.min(self.width.max(self.height) as f32);
+        if !(sigma > 0.0 && sigma.is_finite()) {
+            for (y, row) in self.ink.chunks_exact(w).enumerate() {
+                dst[origin + y * stride..][..w].copy_from_slice(row);
+            }
+            return;
+        }
+        let sigma = sigma.min(w.max(h) as f32);
         let r = (sigma * 3.0).ceil() as i64;
         let mut k: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
         let sum: f32 = k.iter().sum();
@@ -124,12 +139,12 @@ impl Gray {
         // taps outside and pixels inside, so that a row is added to a row,
         // which a compiler can do several pixels at a time; the order within
         // each pixel's sum, and so every bit of the result, is unchanged.
-        let (w, h, r) = (self.width, self.height, r as usize);
-        let mut tmp = vec![0.0f32; self.ink.len()];
+        let r = r as usize;
         // Along the rows. Pixels within `r` of either end read past it and
         // take the end pixel instead.
         let inner = if w > 2 * r { r..w - r } else { 0..0 };
-        for (src, dst) in self.ink.chunks_exact(w).zip(tmp.chunks_exact_mut(w)) {
+        let along = |src: &[f32], dst: &mut [f32]| {
+            dst.fill(0.0);
             for (i, kv) in k.iter().enumerate().filter(|_| !inner.is_empty()) {
                 for (d, v) in dst[inner.clone()].iter_mut().zip(&src[i..]) {
                     *d += kv * v;
@@ -143,18 +158,27 @@ impl Gray {
                 }
                 dst[x] = acc;
             }
-        }
-        // Down the columns, a whole row at a time.
-        let mut out = vec![0.0f32; self.ink.len()];
-        for (y, dst) in out.chunks_exact_mut(w).enumerate() {
+        };
+        // Down the columns, a whole row at a time. A row of the result reads
+        // the rows blurred along within `r` of it and no others, so only
+        // those are kept: row `s` is in slot `s % taps` until row
+        // `s + taps` takes its place.
+        let taps = k.len();
+        let mut kept = vec![0.0f32; taps.min(h) * w];
+        let mut ready = 0;
+        for y in 0..h {
+            while ready <= (y + r).min(h - 1) {
+                along(&self.ink[ready * w..][..w], &mut kept[ready % taps * w..][..w]);
+                ready += 1;
+            }
+            let out = &mut dst[origin + y * stride..][..w];
             for (i, kv) in k.iter().enumerate() {
                 let sy = (y + i).saturating_sub(r).min(h - 1);
-                for (d, v) in dst.iter_mut().zip(&tmp[sy * w..(sy + 1) * w]) {
+                for (d, v) in out.iter_mut().zip(&kept[sy % taps * w..][..w]) {
                     *d += kv * v;
                 }
             }
         }
-        Gray { width: self.width, height: self.height, ink: out }
     }
 
     /// Otsu's threshold on the 8-bit histogram, returned in ink units (0..1).
