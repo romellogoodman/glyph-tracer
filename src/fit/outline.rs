@@ -33,13 +33,6 @@ const KNOT_SLACK: f64 = 0.5;
 const EXTREMUM_END_T: f64 = 0.018;
 const BULGE: f64 = 0.45;
 const EXTREMUM_NEAR_T: f64 = 0.002;
-/// A bend between two lines is taken for a rounded corner when it has at
-/// most this many knots inside it, is no longer end to end than this many
-/// direction windows, and the lines turn by at least this many degrees.
-const BEND_KNOTS: usize = 2;
-const BEND_MAX: f64 = 4.0;
-const BEND_MIN_TURN: f64 = 20.0;
-const BEND_EXTRA: f64 = 0.0;
 /// `merge` looks at stretches of up to this many knots.
 const MERGE_SPAN: usize = 3;
 /// A stretch is nearly straight when every segment of it runs within this
@@ -231,7 +224,6 @@ impl Fitter<'_> {
             nodes = self.split_extrema(nodes);
         }
         self.merge(&mut nodes);
-        self.corners_between_lines(&mut nodes);
         Some(nodes)
     }
 
@@ -720,67 +712,6 @@ impl Fitter<'_> {
         out.push(prev);
         out.push(Node { knot: ka, shape: Shape::Line });
         Some(out)
-    }
-
-    /// Two lines joined by a bend only a few pixels long are a corner the
-    /// scan rounded, even where the corner search did not see one (an obtuse
-    /// corner does not stand out from its surroundings) or gave it up. Where
-    /// the lines, as drawn, meet within the sharpening allowance of the
-    /// polyline and both still hold the invariant when run on to that point,
-    /// the bend and its knots are replaced by one corner there.
-    fn corners_between_lines(&self, nodes: &mut Vec<Node>) {
-        let r = &self.ring;
-        let mut k = 0;
-        while k < nodes.len() {
-            let len = nodes.len();
-            let at = |j: usize| (k + j) % len;
-            // The bend: from a line's end over at most `BEND_KNOTS` knots to the start of the next line.
-            let bend = (1..=BEND_KNOTS + 1).find(|&m| !matches!(nodes[at(m)].shape, Shape::Cubic(..)));
-            let Some(m) = bend.filter(|&m| {
-                len >= m + 3
-                    && matches!(nodes[at(len - 1)].shape, Shape::Line)
-                    && matches!(nodes[k].shape, Shape::Cubic(..))
-                    && (1..m).all(|j| !stays(&nodes[at(j)].knot))
-                    && nodes[k].knot.pos.distance(nodes[at(m)].knot.pos) <= BEND_MAX * self.w
-            }) else {
-                k += 1;
-                continue;
-            };
-            let (p, a, b, q) = (nodes[at(len - 1)].knot, nodes[k].knot, nodes[at(m)].knot, nodes[at(m + 1)].knot);
-            let corner = (|| {
-                let l1 = LineFit { c: a.pos, d: unit(a.pos - p.pos)? };
-                let l2 = LineFit { c: b.pos, d: unit(q.pos - b.pos)? };
-                if l1.d.dot(l2.d) > BEND_MIN_TURN.to_radians().cos() {
-                    return None;
-                }
-                let x = l1.intersect(&l2)?;
-                // It lies beyond the first line's end and before the second's start.
-                if l1.d.dot(x - a.pos) < 0.0 || l2.d.dot(b.pos - x) < 0.0 {
-                    return None;
-                }
-                let apex = (a.i..=self.span(&a, &b)).min_by(|&i, &j| r.p[i].distance(x).total_cmp(&r.p[j].distance(x)))?;
-                let gap = r.p[apex].distance(x);
-                let tol = self.vtol[apex % r.n];
-                let most = tol + BEND_EXTRA;
-                let across = self.near.across(self.id, apex % r.n, most / SHARPEN_PART);
-                let limit = most.min(tol.max(SHARPEN_PART * across.min(x.distance(p.pos)).min(x.distance(q.pos))));
-                if gap > limit {
-                    return None;
-                }
-                let c = Knot { i: apex % r.n, on: true, pos: x, tan: None, kind: KnotKind::Corner, bonus: (gap - tol).max(0.0) };
-                (self.holds(&Shape::Line, &p, &c, self.span(&p, &c)) && self.holds(&Shape::Line, &c, &q, self.span(&c, &q)))
-                    .then_some(c)
-            })();
-            let Some(corner) = corner else {
-                k += 1;
-                continue;
-            };
-            // Knots k .. k+m go, the corner comes; rotate so that nothing wraps.
-            nodes.rotate_left(k);
-            nodes.drain(0..=m);
-            nodes.insert(0, Node { knot: corner, shape: Shape::Line });
-            k = 0;
-        }
     }
 
     /// One step of `merge`: the list with knots `k .. k+r-1` taken out, if
