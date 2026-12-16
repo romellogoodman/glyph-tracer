@@ -107,12 +107,6 @@ pub fn refine_with_stats(
     level: f32,
     opts: &RefineOptions,
 ) -> (BezPath, Stats) {
-    // TEMP-EXPERIMENT
-    let mut o = opts.clone();
-    if let Ok(v) = std::env::var("GT_BLUR") { o.blur = v.parse().ok(); }
-    if let Ok(v) = std::env::var("GT_MOVE") { o.max_move = v.parse().unwrap(); }
-    if let Ok(v) = std::env::var("GT_SWEEPS") { o.sweeps = v.parse().unwrap(); }
-    let opts = &o;
     let usable = opts.enabled
         && opts.sweeps > 0
         && opts.max_move > 0.0
@@ -123,13 +117,13 @@ pub fn refine_with_stats(
     if !usable {
         return (path.clone(), Stats::default());
     }
-    let subs = model::parse(path, opts.max_move);
-    if !subs.iter().any(|s| matches!(s, model::Sub::Model(_))) {
+    let (contours, subs) = model::parse(path, opts.max_move);
+    if contours.is_empty() {
         return (path.clone(), Stats::default());
     }
-    let mut solver = solve::Solver::new(subs, img, mask, level, opts);
+    let mut solver = solve::Solver::new(contours, &subs, img, mask, level, opts);
     let stats = solver.run();
-    let out = model::write(&solver.subs);
+    let out = model::write(&solver.contours, &subs);
     if !out.is_finite() || out.elements().len() != path.elements().len() {
         return (path.clone(), Stats::default());
     }

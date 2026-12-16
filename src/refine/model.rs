@@ -197,49 +197,47 @@ impl Contour {
     }
 
     /// The segments that change when node `i` does: its own two, and a
-    /// cubic beyond a neighbouring line whose handle follows that line.
-    pub(super) fn affected(&self, i: usize) -> Vec<usize> {
+    /// cubic beyond a neighbouring line whose handle follows that line. In
+    /// order along the contour; the count comes with the array.
+    pub(super) fn affected(&self, i: usize) -> ([usize; 4], usize) {
         let n = self.nodes.len() as isize;
         let i = i as isize;
         let idx = |k: isize| k.rem_euclid(n) as usize;
-        let mut segs = Vec::with_capacity(4);
-        if matches!(self.at(i - 1).inh, Some(Handle { dir: Dir::Follow(..), .. })) {
-            segs.push(idx(i - 2));
-        }
-        segs.push(idx(i - 1));
-        segs.push(idx(i));
-        if matches!(self.at(i + 1).outh, Some(Handle { dir: Dir::Follow(..), .. })) {
-            segs.push(idx(i + 1));
-        }
+        let follows = |h: Option<Handle>| matches!(h, Some(Handle { dir: Dir::Follow(..), .. }));
+        let wanted = [
+            follows(self.at(i - 1).inh).then(|| idx(i - 2)),
+            Some(idx(i - 1)),
+            Some(idx(i)),
+            follows(self.at(i + 1).outh).then(|| idx(i + 1)),
+        ];
         // On a ring of two or three nodes the same segment can come up twice.
-        let mut seen = Vec::with_capacity(4);
-        for s in segs {
-            if !seen.contains(&s) {
-                seen.push(s);
+        let (mut segs, mut count) = ([0; 4], 0);
+        for s in wanted.into_iter().flatten() {
+            if !segs[..count].contains(&s) {
+                segs[count] = s;
+                count += 1;
             }
         }
-        seen
+        (segs, count)
     }
 
-    /// The free parameters of node `i`.
-    pub(super) fn params(&self, i: usize) -> Vec<Param> {
+    /// The free parameters of node `i`; the count comes with the array.
+    pub(super) fn params(&self, i: usize) -> ([Param; 5], usize) {
         let node = &self.nodes[i];
-        let mut out = Vec::with_capacity(5);
-        if node.cap > 0.0 {
-            out.push(Param::X);
-            out.push(Param::Y);
-        }
         let free = |h: &Option<Handle>| h.is_some_and(|h| h.len0 > 1e-6);
-        if self.turn_radius(i) > 0.0 {
-            out.push(Param::Turn);
+        let wanted = [
+            (node.cap > 0.0).then_some(Param::X),
+            (node.cap > 0.0).then_some(Param::Y),
+            (self.turn_radius(i) > 0.0).then_some(Param::Turn),
+            free(&node.inh).then_some(Param::LenIn),
+            free(&node.outh).then_some(Param::LenOut),
+        ];
+        let (mut out, mut count) = ([Param::X; 5], 0);
+        for p in wanted.into_iter().flatten() {
+            out[count] = p;
+            count += 1;
         }
-        if free(&node.inh) {
-            out.push(Param::LenIn);
-        }
-        if free(&node.outh) {
-            out.push(Param::LenOut);
-        }
-        out
+        (out, count)
     }
 
     /// The longer fitted handle of a node whose handles turn; 0 when they don't.
@@ -435,36 +433,40 @@ impl Contour {
     }
 }
 
-/// One subpath of the input: modelled, or kept as it came.
+/// One subpath of the input: modelled (an index into the contours), or kept
+/// as it came.
 pub(super) enum Sub {
-    Model(Contour),
+    Model(usize),
     Kept(Vec<PathEl>),
 }
 
-/// Split a path into its closed subpaths and model each one that can be.
-pub(super) fn parse(path: &BezPath, max_move: f64) -> Vec<Sub> {
+/// Split a path into its subpaths and model each one that can be.
+pub(super) fn parse(path: &BezPath, max_move: f64) -> (Vec<Contour>, Vec<Sub>) {
     let els = path.elements();
-    let mut subs = Vec::new();
+    let (mut contours, mut subs) = (Vec::new(), Vec::new());
     let mut start = 0;
     for k in 1..=els.len() {
         if k == els.len() || matches!(els[k], PathEl::MoveTo(_)) {
             let part = &els[start..k];
             let closed = matches!(part.last(), Some(PathEl::ClosePath));
             match Contour::parse(part, max_move).filter(|_| closed) {
-                Some(c) => subs.push(Sub::Model(c)),
+                Some(c) => {
+                    subs.push(Sub::Model(contours.len()));
+                    contours.push(c);
+                }
                 None => subs.push(Sub::Kept(part.to_vec())),
             }
             start = k;
         }
     }
-    subs
+    (contours, subs)
 }
 
-pub(super) fn write(subs: &[Sub]) -> BezPath {
+pub(super) fn write(contours: &[Contour], subs: &[Sub]) -> BezPath {
     let mut path = BezPath::new();
     for sub in subs {
         match sub {
-            Sub::Model(c) => c.write(&mut path),
+            Sub::Model(i) => contours[*i].write(&mut path),
             Sub::Kept(els) => els.iter().for_each(|el| path.push(*el)),
         }
     }

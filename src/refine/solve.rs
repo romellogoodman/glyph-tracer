@@ -6,10 +6,13 @@ use super::target::Target;
 use super::window::{RawCell, Seg, Window};
 use super::{RefineOptions, Stats};
 use crate::gray::Gray;
-use kurbo::{PathEl, Point};
+use kurbo::{PathEl, Point, Vec2};
 
-/// Step of the forward differences the Jacobian is taken with, in pixels.
-const DIFF_STEP: f64 = 0.1;
+/// Step of the differences the control points' velocities are taken with.
+const CONTROL_STEP: f64 = 1e-4;
+/// The edge is walked in pieces at most this long, in pixels, when its
+/// sweep is shared out among the pixels for the Jacobian.
+const PIECE: f64 = 1.0;
 /// The window reaches this far beyond the control points of the segments a
 /// node changes; a trial that would leave it is refused.
 const MARGIN: f64 = 6.0;
@@ -24,18 +27,32 @@ const ANCHOR: f64 = 0.1;
 /// Coverage may leave 0..1 by this much (flattening error) before a step is
 /// refused as making the outline overlap itself or another contour.
 const OVERLAP: f32 = 0.02;
-/// A step must lower the objective by at least this much to be taken, and a
-/// node whose step gained less is left alone until a neighbour moves.
+/// A step must lower the objective by at least this much to be taken.
 const MIN_GAIN: f64 = 1e-4;
+/// A node whose step gained less than this is settled: it and its
+/// neighbours are left alone until one of them gains more again.
+const WAKE_GAIN: f64 = 0.02;
 /// Sweeping stops when a sweep gains less than this share of the first one.
-const SWEEP_GAIN: f64 = 0.03;
+const SWEEP_GAIN: f64 = 0.1;
+/// Steps tried at one node, each more damped than the last.
 const TRIES: usize = 3;
 
 /// A change of coverage: (image index, difference) per pixel.
 type Delta = Vec<(usize, f32)>;
 
+/// The stretch of outline one node changes.
+struct Patch {
+    contour: usize,
+    segs: [usize; 4],
+    count: usize,
+    /// The stretch as it is, as raw cells of the window, to be taken away.
+    old: Vec<RawCell>,
+    /// Trials must keep their control points inside this box.
+    frame: (f64, f64, f64, f64),
+}
+
 pub(super) struct Solver<'a> {
-    pub subs: Vec<Sub>,
+    pub contours: Vec<Contour>,
     width: usize,
     height: usize,
     /// Coverage of the current outline, kept up to date step by step. Not
@@ -45,12 +62,14 @@ pub(super) struct Solver<'a> {
     sign: f64,
     target: Target<'a>,
     win: Window,
-    /// One value per pixel, zero between uses.
-    scratch: Vec<f32>,
+    /// Jacobian rows: (image index, residual there, d coverage / d parameter).
+    jac: Vec<(usize, f32, [f32; 5])>,
+    delta: Delta,
     old: Vec<RawCell>,
     sweeps: usize,
 }
 
+/// The segments of a subpath that was not modelled.
 fn kept_segs(els: &[PathEl], mut f: impl FnMut(Seg)) {
     let (mut start, mut cur) = (Point::ZERO, Point::ZERO);
     for el in els {
@@ -80,43 +99,66 @@ fn kept_segs(els: &[PathEl], mut f: impl FnMut(Seg)) {
     f(Seg::Line(cur, start));
 }
 
+/// A segment as four control points; a line as the cubic that runs along it
+/// at even speed.
+fn control(seg: &Seg) -> [Point; 4] {
+    match *seg {
+        Seg::Line(a, b) => [a, a.lerp(b, 1.0 / 3.0), a.lerp(b, 2.0 / 3.0), b],
+        Seg::Cubic(a, b, c, d) => [a, b, c, d],
+    }
+}
+
+fn bernstein(t: f64) -> [f64; 4] {
+    let s = 1.0 - t;
+    [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t]
+}
+
 impl<'a> Solver<'a> {
-    pub(super) fn new(subs: Vec<Sub>, img: &'a Gray, mask: Option<&'a Gray>, level: f32, opts: &RefineOptions) -> Self {
+    pub(super) fn new(
+        contours: Vec<Contour>,
+        subs: &[Sub],
+        img: &'a Gray,
+        mask: Option<&'a Gray>,
+        level: f32,
+        opts: &RefineOptions,
+    ) -> Self {
         let (width, height) = (img.width, img.height);
         let mut win = Window::new();
         win.place(0, 0, width, height);
-        for sub in &subs {
+        for sub in subs {
             match sub {
-                Sub::Model(c) => (0..c.len()).for_each(|i| win.seg(&c.seg(i), 1.0)),
+                Sub::Model(i) => (0..contours[*i].len()).for_each(|s| win.seg(&contours[*i].seg(s), 1.0)),
                 Sub::Kept(els) => kept_segs(els, |s| win.seg(&s, 1.0)),
             }
         }
         let mut cov = vec![0.0f32; width * height];
         let mut total = 0.0;
+        let mut inked = Vec::new();
         win.drain(width, |i, v| {
             cov[i] = v as f32;
             total += v;
+            inked.push(i);
         });
         let sign = if total < 0.0 { -1.0 } else { 1.0 };
+        // The pixels the outline crosses, for measuring the ramp.
         let mut edge = Vec::new();
-        for (i, v) in cov.iter_mut().enumerate() {
-            if *v != 0.0 {
-                *v *= sign as f32;
-                if *v > 0.1 && *v < 0.9 {
-                    edge.push(i);
-                }
+        for i in inked {
+            cov[i] *= sign as f32;
+            if cov[i] > 0.1 && cov[i] < 0.9 {
+                edge.push(i);
             }
         }
         let target = Target::new(img, mask, level, opts.blur, &edge);
         Solver {
-            subs,
+            contours,
             width,
             height,
             cov,
             sign,
             target,
             win,
-            scratch: vec![0.0; width * height],
+            jac: Vec::new(),
+            delta: Vec::new(),
             old: Vec::new(),
             sweeps: opts.sweeps,
         }
@@ -127,23 +169,18 @@ impl<'a> Solver<'a> {
         let mut first = 0.0;
         for sweep in 0..self.sweeps {
             let mut gained = 0.0;
-            for ci in 0..self.subs.len() {
-                let n = match &self.subs[ci] {
-                    Sub::Model(c) => c.len(),
-                    Sub::Kept(_) => continue,
-                };
+            for ci in 0..self.contours.len() {
+                let n = self.contours[ci].len();
                 for ni in 0..n {
-                    let Sub::Model(c) = &mut self.subs[ci] else { unreachable!() };
-                    if !std::mem::replace(&mut c.nodes[ni].active, false) {
+                    if !std::mem::replace(&mut self.contours[ci].nodes[ni].active, false) {
                         continue;
                     }
                     let g = self.step(ci, ni);
                     stats.steps += 1;
-                    if g > MIN_GAIN {
-                        gained += g;
-                        let Sub::Model(c) = &mut self.subs[ci] else { unreachable!() };
+                    gained += g;
+                    if g > WAKE_GAIN {
                         for k in [n - 2, n - 1, 0, 1, 2] {
-                            c.nodes[(ni + k % n) % n].active = true;
+                            self.contours[ci].nodes[(ni + k % n) % n].active = true;
                         }
                     }
                 }
@@ -160,41 +197,66 @@ impl<'a> Solver<'a> {
         stats
     }
 
-    /// Rasterise the segments `segs` of contour `c` as they are now, take
-    /// away `old`, and read the difference of coverage into `out`. `None`
-    /// when the segments leave `frame`.
-    fn delta(
-        win: &mut Window,
-        c: &Contour,
-        segs: &[usize],
-        old: &[RawCell],
-        frame: (f64, f64, f64, f64),
-        scale: f64,
-        width: usize,
-        out: &mut Delta,
-    ) -> Option<()> {
-        out.clear();
-        for &s in segs {
-            let seg = c.seg(s);
-            let b = seg.bounds();
-            if !(b.0 >= frame.0 && b.1 >= frame.1 && b.2 <= frame.2 && b.3 <= frame.3) {
-                return None;
-            }
+    /// Place the window over what node `ni` of contour `ci` changes and
+    /// record that stretch as it is now. `None` when it is off the image.
+    fn patch(&mut self, ci: usize, ni: usize) -> Option<Patch> {
+        let c = &self.contours[ci];
+        let (segs, count) = c.affected(ni);
+        let mut b = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for &s in &segs[..count] {
+            let sb = c.seg(s).bounds();
+            b = (b.0.min(sb.0), b.1.min(sb.1), b.2.max(sb.2), b.3.max(sb.3));
         }
-        win.add_raw(old, -1.0);
-        for &s in segs {
-            win.seg(&c.seg(s), 1.0);
+        if !(b.0.is_finite() && b.1.is_finite() && b.2.is_finite() && b.3.is_finite()) {
+            return None;
         }
-        win.drain(width, |i, v| out.push((i, (v * scale) as f32)));
-        Some(())
+        let frame = (b.0 - MARGIN, b.1 - MARGIN, b.2 + MARGIN, b.3 + MARGIN);
+        let (iw, ih) = (self.width as f64, self.height as f64);
+        let x0 = frame.0.floor().clamp(0.0, iw) as i64;
+        let y0 = frame.1.floor().clamp(0.0, ih) as i64;
+        let x1 = frame.2.ceil().clamp(0.0, iw) as i64;
+        let y1 = frame.3.ceil().clamp(0.0, ih) as i64;
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        self.win.place(x0, y0, (x1 - x0) as usize, (y1 - y0) as usize);
+        for &s in &segs[..count] {
+            self.win.seg(&c.seg(s), 1.0);
+        }
+        let mut old = std::mem::take(&mut self.old);
+        self.win.take_raw(&mut old);
+        Some(Patch { contour: ci, segs, count, old, frame })
     }
 
-    /// Change of the objective if `delta` were applied; `None` when it would
-    /// push coverage outside 0..1 further than it already is.
-    fn gain(&mut self, delta: &Delta) -> Option<f64> {
+    /// Rasterise the patch as the contour is now, take away what it was, and
+    /// read the change of coverage into `self.delta`. False when the
+    /// contour has left the patch's frame or grown an extremum.
+    fn redraw(&mut self, patch: &Patch) -> bool {
+        self.delta.clear();
+        let c = &self.contours[patch.contour];
+        let segs = &patch.segs[..patch.count];
+        let f = patch.frame;
+        for &s in segs {
+            let b = c.seg(s).bounds();
+            if !(b.0 >= f.0 && b.1 >= f.1 && b.2 <= f.2 && b.3 <= f.3) || !c.keeps_extrema(s) {
+                return false;
+            }
+        }
+        self.win.add_raw(&patch.old, -1.0);
+        for &s in segs {
+            self.win.seg(&c.seg(s), 1.0);
+        }
+        let (sign, delta) = (self.sign, &mut self.delta);
+        self.win.drain(self.width, |i, v| delta.push((i, (v * sign) as f32)));
+        true
+    }
+
+    /// Change of the objective if `self.delta` were applied; `None` when it
+    /// would push coverage outside 0..1 further than it already is.
+    fn change(&mut self) -> Option<f64> {
         let mut e = 0.0f64;
         let out = |v: f32| (-v).max(v - 1.0).max(0.0);
-        for &(i, d) in delta {
+        for &(i, d) in &self.delta {
             let c = self.cov[i];
             if out(c + d) > out(c).max(OVERLAP) + 1e-6 {
                 return None;
@@ -206,112 +268,141 @@ impl<'a> Solver<'a> {
         Some(e)
     }
 
+    /// The Gauss-Newton system of one node: `normal` (k x k, row-major in a
+    /// 5 x 5 array) and `grad`, without the anchor.
+    ///
+    /// Coverage of a pixel changes by the area the edge sweeps inside it:
+    /// for a short piece `dp` of edge moving at `v` per unit of a parameter,
+    /// `v x dp`. The velocity of a point of a segment is the Bernstein blend
+    /// of its control points' velocities, and those are taken by
+    /// differencing the model, so every rule in `model` is honoured without
+    /// being written out a second time.
+    fn system(&mut self, patch: &Patch, ni: usize, params: &[Param], q: &[f64; 5]) -> ([f64; 25], [f64; 5]) {
+        let k = params.len();
+        let segs = &patch.segs[..patch.count];
+        let c = &mut self.contours[patch.contour];
+        let mut ctrl = [[Point::ZERO; 4]; 4];
+        for (m, &s) in segs.iter().enumerate() {
+            ctrl[m] = control(&c.seg(s));
+        }
+        let mut vel = [[[Vec2::ZERO; 4]; 5]; 4];
+        // Which parameters move each segment at all.
+        let mut moves = [[false; 5]; 4];
+        for j in 0..k {
+            c.set(ni, params[j], q[j] + CONTROL_STEP);
+            for (m, &s) in segs.iter().enumerate() {
+                let moved = control(&c.seg(s));
+                for p in 0..4 {
+                    vel[m][j][p] = (moved[p] - ctrl[m][p]) / CONTROL_STEP;
+                    moves[m][j] |= vel[m][j][p] != Vec2::ZERO;
+                }
+            }
+            c.set(ni, params[j], q[j]);
+        }
+        self.jac.clear();
+        let (iw, ih) = (self.width as f64, self.height as f64);
+        for (m, cp) in ctrl[..segs.len()].iter().enumerate() {
+            let length = cp[0].distance(cp[1]) + cp[1].distance(cp[2]) + cp[2].distance(cp[3]);
+            let pieces = (length / PIECE).ceil().clamp(1.0, 4000.0) as usize;
+            let mut last = cp[0];
+            for piece in 0..pieces {
+                let b = bernstein((piece + 1) as f64 / pieces as f64);
+                let end = Point::new(
+                    b[0] * cp[0].x + b[1] * cp[1].x + b[2] * cp[2].x + b[3] * cp[3].x,
+                    b[0] * cp[0].y + b[1] * cp[1].y + b[2] * cp[2].y + b[3] * cp[3].y,
+                );
+                let dp = end - last;
+                let mid = last.midpoint(end);
+                last = end;
+                if !(mid.x >= 0.0 && mid.y >= 0.0 && mid.x < iw && mid.y < ih) {
+                    continue;
+                }
+                let i = mid.y as usize * self.width + mid.x as usize;
+                let Some(t) = self.target.at(i) else { continue };
+                if self.jac.last().is_none_or(|e| e.0 != i) {
+                    self.jac.push((i, self.cov[i] - t, [0.0; 5]));
+                }
+                let row = &mut self.jac.last_mut().expect("just pushed").2;
+                let b = bernstein((piece as f64 + 0.5) / pieces as f64);
+                for j in 0..k {
+                    if moves[m][j] {
+                        let v = vel[m][j];
+                        let v = b[0] * v[0] + b[1] * v[1] + b[2] * v[2] + b[3] * v[3];
+                        row[j] -= (self.sign * v.cross(dp)) as f32;
+                    }
+                }
+            }
+        }
+        let (mut normal, mut grad) = ([0.0f64; 25], [0.0f64; 5]);
+        for &(_, r, row) in &self.jac {
+            for a in 0..k {
+                grad[a] += (row[a] * r) as f64;
+                for b in a..k {
+                    normal[a * 5 + b] += (row[a] * row[b]) as f64;
+                }
+            }
+        }
+        for a in 0..k {
+            for b in 0..a {
+                normal[a * 5 + b] = normal[b * 5 + a];
+            }
+        }
+        (normal, grad)
+    }
+
     /// One damped Gauss-Newton step on the parameters of one node. Returns
     /// how much the objective fell; 0 when no step was taken.
     fn step(&mut self, ci: usize, ni: usize) -> f64 {
-        let Sub::Model(c) = &self.subs[ci] else { return 0.0 };
-        let params = c.params(ni);
-        let k = params.len();
+        let (params, k) = self.contours[ci].params(ni);
+        let params = &params[..k];
         if k == 0 {
             return 0.0;
         }
-        let segs = c.affected(ni);
-        let mut b = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for &s in &segs {
-            let sb = c.seg(s).bounds();
-            b = (b.0.min(sb.0), b.1.min(sb.1), b.2.max(sb.2), b.3.max(sb.3));
+        let Some(patch) = self.patch(ci, ni) else { return 0.0 };
+        let c = &self.contours[ci];
+        let (mut q, mut q0, mut range) = ([0.0; 5], [0.0; 5], [(0.0, 0.0); 5]);
+        for (j, &p) in params.iter().enumerate() {
+            (q[j], q0[j], range[j]) = (c.get(ni, p), c.origin(ni, p), c.range(ni, p));
         }
-        if !(b.0.is_finite() && b.1.is_finite() && b.2.is_finite() && b.3.is_finite()) {
-            return 0.0;
-        }
-        let frame = (b.0 - MARGIN, b.1 - MARGIN, b.2 + MARGIN, b.3 + MARGIN);
-        let (iw, ih) = (self.width as f64, self.height as f64);
-        let x0 = frame.0.floor().clamp(0.0, iw) as i64;
-        let y0 = frame.1.floor().clamp(0.0, ih) as i64;
-        let x1 = frame.2.ceil().clamp(0.0, iw) as i64;
-        let y1 = frame.3.ceil().clamp(0.0, ih) as i64;
-        if x1 <= x0 || y1 <= y0 {
-            return 0.0;
-        }
-        self.win.place(x0, y0, (x1 - x0) as usize, (y1 - y0) as usize);
-        for &s in &segs {
-            self.win.seg(&c.seg(s), 1.0);
-        }
-        let mut old = std::mem::take(&mut self.old);
-        self.win.take_raw(&mut old);
-
-        let q: Vec<f64> = params.iter().map(|&p| c.get(ni, p)).collect();
-        let q0: Vec<f64> = params.iter().map(|&p| c.origin(ni, p)).collect();
-        let range: Vec<(f64, f64)> = params.iter().map(|&p| c.range(ni, p)).collect();
-
-        // The Jacobian, one sparse column per parameter, over the pixels
-        // that are part of the objective.
-        let mut cols: Vec<Delta> = Vec::with_capacity(k);
-        let mut col = Delta::new();
+        let (mut normal, mut grad) = self.system(&patch, ni, params, &q);
+        let anchor = |v: &[f64; 5]| ANCHOR * (0..k).map(|j| (v[j] - q0[j]) * (v[j] - q0[j])).sum::<f64>();
         for j in 0..k {
-            let h = if q[j] + DIFF_STEP <= range[j].1 { DIFF_STEP } else { -DIFF_STEP };
-            let Sub::Model(c) = &mut self.subs[ci] else { unreachable!() };
-            c.set(ni, params[j], q[j] + h);
-            let ok = Self::delta(&mut self.win, c, &segs, &old, frame, self.sign / h, self.width, &mut col);
-            c.set(ni, params[j], q[j]);
-            if ok.is_none() {
-                col.clear();
-            }
-            col.retain(|&(i, _)| self.target.at(i).is_some());
-            cols.push(col.clone());
+            grad[j] += ANCHOR * (q[j] - q0[j]);
+            normal[j * 5 + j] += ANCHOR;
         }
-        let mut normal = vec![0.0f64; k * k];
-        let mut grad = vec![0.0f64; k];
-        for a in 0..k {
-            for &(i, v) in &cols[a] {
-                self.scratch[i] = v;
-                let t = self.target.at(i).unwrap_or(0.0);
-                grad[a] += v as f64 * (self.cov[i] - t) as f64;
-            }
-            for bcol in a..k {
-                let dot: f64 = cols[bcol].iter().map(|&(i, v)| (self.scratch[i] * v) as f64).sum();
-                normal[a * k + bcol] = dot;
-                normal[bcol * k + a] = dot;
-            }
-            for &(i, _) in &cols[a] {
-                self.scratch[i] = 0.0;
-            }
-            grad[a] += ANCHOR * (q[a] - q0[a]);
-            normal[a * k + a] += ANCHOR;
-        }
-
-        let anchor = |v: &[f64]| ANCHOR * v.iter().zip(&q0).map(|(a, b)| (a - b) * (a - b)).sum::<f64>();
         let before = anchor(&q);
-        let Sub::Model(c) = &self.subs[ci] else { unreachable!() };
-        let mut lambda = c.nodes[ni].lambda.max(1e-3);
-        let mut delta = Delta::new();
+        let mut lambda = self.contours[ci].nodes[ni].lambda.max(1e-3);
         let mut gained = 0.0;
         for _ in 0..TRIES {
-            let mut m = normal.clone();
-            for a in 0..k {
-                m[a * k + a] *= 1.0 + lambda;
+            let mut m = normal;
+            for j in 0..k {
+                m[j * 5 + j] *= 1.0 + lambda;
             }
             let Some(step) = solve(&mut m, &grad, k) else {
                 lambda *= 10.0;
                 continue;
             };
-            let Sub::Model(c) = &mut self.subs[ci] else { unreachable!() };
-            for j in 0..k {
-                let trust = if matches!(params[j], Param::LenIn | Param::LenOut) { TRUST.1 } else { TRUST.0 };
+            // What the quadratic model promises; a node with nothing to
+            // gain is not worth a rasterisation.
+            let promised: f64 = (0..k).map(|j| step[j] * grad[j]).sum();
+            if promised < 2.0 * MIN_GAIN {
+                break;
+            }
+            let c = &mut self.contours[ci];
+            for (j, &p) in params.iter().enumerate() {
+                let trust = if matches!(p, Param::LenIn | Param::LenOut) { TRUST.1 } else { TRUST.0 };
                 let v = q[j] - step[j].clamp(-trust, trust);
-                c.set(ni, params[j], v.clamp(range[j].0, range[j].1));
+                c.set(ni, p, v.clamp(range[j].0, range[j].1));
             }
             c.clamp_move(ni);
-            let tried: Vec<f64> = params.iter().map(|&p| c.get(ni, p)).collect();
-            let ok = segs
-                .iter()
-                .all(|&s| c.keeps_extrema(s))
-                .then(|| Self::delta(&mut self.win, c, &segs, &old, frame, self.sign, self.width, &mut delta))
-                .flatten();
-            let change = ok.and_then(|_| self.gain(&delta)).map(|e| e + anchor(&tried) - before);
-            match change {
+            let mut tried = [0.0; 5];
+            for (j, &p) in params.iter().enumerate() {
+                tried[j] = c.get(ni, p);
+            }
+            let change = if self.redraw(&patch) { self.change() } else { None };
+            match change.map(|e| e + anchor(&tried) - before) {
                 Some(e) if e < -MIN_GAIN => {
-                    for &(i, d) in &delta {
+                    for &(i, d) in &self.delta {
                         self.cov[i] += d;
                     }
                     gained = -e;
@@ -319,41 +410,41 @@ impl<'a> Solver<'a> {
                     break;
                 }
                 _ => {
-                    let Sub::Model(c) = &mut self.subs[ci] else { unreachable!() };
-                    for j in 0..k {
-                        c.set(ni, params[j], q[j]);
+                    let c = &mut self.contours[ci];
+                    for (j, &p) in params.iter().enumerate() {
+                        c.set(ni, p, q[j]);
                     }
                     lambda *= 10.0;
                 }
             }
         }
-        let Sub::Model(c) = &mut self.subs[ci] else { unreachable!() };
-        c.nodes[ni].lambda = lambda.min(1e6);
-        self.old = old;
+        self.contours[ci].nodes[ni].lambda = lambda.min(1e6);
+        self.old = patch.old;
         gained
     }
 }
 
-/// Solve the symmetric positive system `m x = b` (k up to 5) by Gaussian
-/// elimination with partial pivoting. `None` when it is singular.
-fn solve(m: &mut [f64], b: &[f64], k: usize) -> Option<Vec<f64>> {
-    let mut x = b.to_vec();
+/// Solve the symmetric positive system `m x = b` of size k (m row-major in a
+/// 5 x 5 array) by Gaussian elimination with partial pivoting. `None` when
+/// it is singular.
+fn solve(m: &mut [f64; 25], b: &[f64; 5], k: usize) -> Option<[f64; 5]> {
+    let mut x = *b;
     for col in 0..k {
-        let pivot = (col..k).max_by(|&a, &b| m[a * k + col].abs().total_cmp(&m[b * k + col].abs()))?;
-        if m[pivot * k + col].abs() < 1e-12 {
+        let pivot = (col..k).max_by(|&a, &b| m[a * 5 + col].abs().total_cmp(&m[b * 5 + col].abs()))?;
+        if m[pivot * 5 + col].abs() < 1e-12 {
             return None;
         }
         if pivot != col {
             for j in 0..k {
-                m.swap(pivot * k + j, col * k + j);
+                m.swap(pivot * 5 + j, col * 5 + j);
             }
             x.swap(pivot, col);
         }
         for row in col + 1..k {
-            let f = m[row * k + col] / m[col * k + col];
+            let f = m[row * 5 + col] / m[col * 5 + col];
             if f != 0.0 {
                 for j in col..k {
-                    m[row * k + j] -= f * m[col * k + j];
+                    m[row * 5 + j] -= f * m[col * 5 + j];
                 }
                 x[row] -= f * x[col];
             }
@@ -361,9 +452,9 @@ fn solve(m: &mut [f64], b: &[f64], k: usize) -> Option<Vec<f64>> {
     }
     for col in (0..k).rev() {
         for j in col + 1..k {
-            x[col] -= m[col * k + j] * x[j];
+            x[col] -= m[col * 5 + j] * x[j];
         }
-        x[col] /= m[col * k + col];
+        x[col] /= m[col * 5 + col];
     }
-    x.iter().all(|v| v.is_finite()).then_some(x)
+    x[..k].iter().all(|v| v.is_finite()).then_some(x)
 }

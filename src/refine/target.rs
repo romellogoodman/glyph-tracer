@@ -56,6 +56,45 @@ pub(super) fn probit(p: f64) -> f64 {
     if p < 0.5 { -x } else { x }
 }
 
+/// `Gray::levels` (the means of the pixels below and above the Otsu
+/// threshold) in one pass over the image instead of two: the histogram
+/// keeps each bin's sum beside its count.
+pub(super) fn levels(img: &Gray) -> (f32, f32) {
+    let mut count = [0u32; 256];
+    let mut sum = [0.0f64; 256];
+    for &v in &img.ink {
+        let bin = (v.clamp(0.0, 1.0) * 255.0).round() as usize;
+        count[bin] += 1;
+        sum[bin] += v as f64;
+    }
+    let total: u64 = count.iter().map(|&c| c as u64).sum();
+    let sum_all: f64 = count.iter().enumerate().map(|(i, &c)| i as f64 * c as f64).sum();
+    let (mut sum_b, mut w_b) = (0.0f64, 0u64);
+    let (mut best_t, mut best_var) = (128usize, -1.0f64);
+    for (t, &c) in count.iter().enumerate() {
+        w_b += c as u64;
+        if w_b == 0 {
+            continue;
+        }
+        let w_f = total - w_b;
+        if w_f == 0 {
+            break;
+        }
+        sum_b += t as f64 * c as f64;
+        let (m_b, m_f) = (sum_b / w_b as f64, (sum_all - sum_b) / w_f as f64);
+        let var = w_b as f64 * w_f as f64 * (m_b - m_f) * (m_b - m_f);
+        if var > best_var {
+            best_var = var;
+            best_t = t;
+        }
+    }
+    // A pixel is ink when its value is above (best_t + 0.5) / 255, which is
+    // when its bin is above best_t.
+    let (lo, n_lo) = (0..=best_t).fold((0.0, 0u64), |a, t| (a.0 + sum[t], a.1 + count[t] as u64));
+    let (hi, n_hi) = (best_t + 1..256).fold((0.0, 0u64), |a, t| (a.0 + sum[t], a.1 + count[t] as u64));
+    ((lo / n_lo.max(1) as f64) as f32, (hi / n_hi.max(1) as f64) as f32)
+}
+
 pub(super) struct Target<'a> {
     img: &'a Gray,
     mask: Option<&'a Gray>,
@@ -76,7 +115,7 @@ impl<'a> Target<'a> {
     /// width in pixels, `None` to measure it on `edge` (image indices of
     /// pixels the outline crosses); 0 compares with the raw scan.
     pub(super) fn new(img: &'a Gray, mask: Option<&'a Gray>, level: f32, blur: Option<f32>, edge: &[usize]) -> Self {
-        let (paper, ink) = img.levels();
+        let (paper, ink) = levels(img);
         let inv_span = 1.0 / (ink - paper).max(1e-3);
         let s_level = (((level - paper) * inv_span) as f64).clamp(0.05, 0.95);
         let mut t = Target { img, mask, paper, inv_span, lut: Vec::new(), cache: vec![f32::NAN; img.ink.len()], sigma: 0.0 };
@@ -184,6 +223,17 @@ impl<'a> Target<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn levels_match_the_two_pass_version() {
+        let mut img = Gray::new(40, 30);
+        for (i, v) in img.ink.iter_mut().enumerate() {
+            let (x, y) = ((i % 40) as f32, (i / 40) as f32);
+            *v = (0.08 + 0.8 / (1.0 + (-(x - 17.3)).exp()) + 0.05 * (0.7 * y).sin()).clamp(0.0, 1.0);
+        }
+        let (want, got) = (img.levels(), levels(&img));
+        assert!((want.0 - got.0).abs() < 1e-5 && (want.1 - got.1).abs() < 1e-5, "{want:?} vs {got:?}");
+    }
 
     #[test]
     fn probit_inverts_the_normal_cdf() {
