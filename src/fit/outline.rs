@@ -2,6 +2,7 @@
 //! every piece must hold, and the passes that tidy the result.
 
 use super::Fitter;
+use super::clock::{self, Pass};
 use super::cubic::{Cubic, Trial, fit_one, smoothed};
 use super::geom::*;
 use super::structure::{Kind, Piece};
@@ -101,6 +102,7 @@ fn toward(from: Point, to: Point, max: f64) -> Point {
 impl Fitter<'_> {
     pub(super) fn run(&self) -> Option<Vec<Node>> {
         let n = self.ring.n;
+        clock::switch(Pass::Structure);
         let (corners, seam) = self.find_corners();
         let mut is_corner = vec![false; n];
         for &c in &corners {
@@ -135,6 +137,7 @@ impl Fitter<'_> {
         // and the bend between is left to the curve fitter. A line that does
         // not hold the invariant once its ends are settled is not a line
         // either. After each change the knots are settled again.
+        clock::switch(Pass::Knots);
         let mut settled = vec![false; n];
         let knots = loop {
             pieces = self.join_curves(pieces, &is_corner);
@@ -199,6 +202,7 @@ impl Fitter<'_> {
             }
         };
 
+        clock::switch(Pass::Curves);
         let mut nodes: Vec<Node> = Vec::new();
         if pieces.is_empty() {
             self.fit_closed(seam, &mut nodes);
@@ -220,9 +224,11 @@ impl Fitter<'_> {
         for x in nodes.iter_mut() {
             x.knot.i %= n;
         }
+        clock::switch(Pass::Extrema);
         if self.opts.extrema {
             nodes = self.split_extrema(nodes);
         }
+        clock::switch(Pass::Merge);
         self.merge(&mut nodes);
         Some(nodes)
     }

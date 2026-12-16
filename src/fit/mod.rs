@@ -88,6 +88,8 @@
 // true of NaN, which is exactly what those guards are for.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+#[cfg_attr(not(feature = "stage-timing"), allow(dead_code))]
+mod clock;
 mod cubic;
 mod extrema;
 mod geom;
@@ -96,6 +98,8 @@ mod structure;
 #[cfg(test)]
 mod tests;
 
+#[cfg(feature = "stage-timing")]
+pub use clock::{PASSES, Pass, take as pass_times};
 use geom::{Ring, clean, polygon};
 use kurbo::{BezPath, Point};
 
@@ -199,23 +203,27 @@ pub fn fit(polyline: &[Point], opts: &FitOptions) -> BezPath {
 /// order. The glyph's size sets the tolerances (unless given), and the other
 /// contours tell how thick the stroke is where a corner is sharpened.
 pub fn fit_glyph(contours: &[Vec<Point>], opts: &FitOptions) -> Vec<BezPath> {
+    let outside = clock::switch(clock::Pass::Setup);
     let scale = opts.scale(glyph_size(contours));
     let cleaned: Vec<Vec<Point>> = contours.iter().map(|c| clean(c)).collect();
     let near = geom::Neighbours::new(&cleaned);
-    cleaned
+    let paths = cleaned
         .iter()
         .enumerate()
         .map(|(id, pts)| {
             if pts.len() < 3 {
                 return polygon(pts);
             }
+            clock::switch(clock::Pass::Setup);
             let fitter = Fitter::new(pts, &scale, &near, id);
             fitter
                 .run()
                 .and_then(|nodes| outline::assemble(&nodes))
                 .unwrap_or_else(|| polygon(pts))
         })
-        .collect()
+        .collect();
+    clock::switch(outside);
+    paths
 }
 
 struct Fitter<'a> {
@@ -252,6 +260,7 @@ impl<'a> Fitter<'a> {
         let w = opts.corner_window.max(0.1).min(ring.len / 12.0);
         let lmin_corner = opts.min_line_length.max(2.0 * w);
         let part = THIN_PART;
+        clock::switch(clock::Pass::Thickness);
         let vtol = (0..ring.n)
             .map(|i| opts.tolerance.min(part * near.across(id, i, opts.tolerance / part)).max(THIN_MIN.min(opts.tolerance)))
             .collect();
