@@ -105,7 +105,7 @@ after rounds 1 and 2, without refine.
 
 | # | hypothesis | commit | train | test | kept |
 | --- | --- | --- | --- | --- | --- |
-| 6 | Refine: with the structure fixed, moving points and handle lengths to match the scan (ramp-corrected, so no grid snapping) recovers what the polyline fit gave away | `REFINE` | scan error -0.0027 [-0.0028, -0.0027]; closer +9.9 pts to 98.6%; points identical; H/V +0.005; abs bias +0.0009 (worse, group 2) | scan error -0.0020 [-0.0022, -0.0018], better in every bucket; closer +5.0 pts to 98.9%; extrema +0.007; abs bias +0.0021 (worse, group 2) | kept |
+| 6 | Refine: with the structure fixed, moving points and handle lengths to match the scan (ramp-corrected, so no grid snapping) recovers what the polyline fit gave away | `fbea4ab` | scan error -0.0027 [-0.0028, -0.0027]; closer +9.9 pts to 98.6%; points identical; H/V +0.005; abs bias +0.0009 (worse, group 2) | scan error -0.0020 [-0.0022, -0.0018], better in every bucket; closer +5.0 pts to 98.9%; extrema +0.007; abs bias +0.0021 (worse, group 2) | kept |
 
 Round 6 notes. The bias moves because refine lands on the unblurred level,
 which the contour's 0.6 px blur had eroded by about 0.008 px. Refine could
