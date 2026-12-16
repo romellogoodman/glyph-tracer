@@ -59,6 +59,15 @@ const ROUNDING_FIT: f64 = 0.25;
 /// ...which is drawn on this many pixels past the corner's vertex.
 const ROUNDING_REACH: f64 = 4.0;
 
+/// See `squared`.
+const ALIGN_REACH: f64 = 2.5;
+const ALIGN_OVERSHOOT: f64 = 0.05;
+const ALIGN_LOSS: f64 = 1.05;
+/// Most degrees a curve's end direction at a corner is turned by `squared`.
+const ALIGN_MAX: f64 = 5.0;
+/// The same at a line end, where it leaves a kink in a smooth join. 0: never.
+const KINK_MAX: f64 = 0.0;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum KnotKind {
     /// A hard corner.
@@ -744,6 +753,9 @@ impl Fitter<'_> {
                 continue;
             };
             let mut rest = Cubic { p: [node.knot.pos, c1, c2, kb.pos] };
+            if let Some(c) = self.squared(&node.knot, &kb, b, &rest) {
+                rest = c;
+            }
             let mut ka = node.knot;
             let mut done = 0.0;
             // The first polyline edge the next knot may lie on.
@@ -778,6 +790,52 @@ impl Fitter<'_> {
             out.push(Node { knot: ka, shape: Shape::Cubic(rest.p[1], rest.p[2]) });
         }
         out
+    }
+
+    /// A curve that leaves a corner or a line end almost straight up, down
+    /// or across, and passes its extremum within `ALIGN_REACH` px of it
+    /// without going more than `ALIGN_OVERSHOOT` px beyond it, fitted again
+    /// to leave exactly that way: the knot that is there is then the
+    /// extremum, and no second one is needed beside it. `None` unless the new
+    /// curve holds the invariant and has lost that extremum. At a line end
+    /// this leaves a kink of at most `KINK_MAX` degrees in the join.
+    fn squared(&self, ka: &Knot, kb: &Knot, b: usize, c: &Cubic) -> Option<Cubic> {
+        let fixed = (stays(ka), stays(kb));
+        let ext = interior_extrema(c, fixed);
+        let axis = |t: f64, x_axis: bool| {
+            let going = c.deriv(t);
+            if x_axis { Vec2::new(0.0, going.y.signum()) } else { Vec2::new(going.x.signum(), 0.0) }
+        };
+        // The extremum at `t` and the knot `k` at `end`, which now heads `now`.
+        let near = |&(t, x_axis): &(f64, bool), k: &Knot, end: Point, now: Vec2| {
+            let at = c.eval(t);
+            let v = |p: Point| if x_axis { p.x } else { p.y };
+            let (lo, hi) = (v(c.p[0]).min(v(c.p[3])), v(c.p[0]).max(v(c.p[3])));
+            let most: f64 = if k.kind == KnotKind::LineEnd { KINK_MAX } else { ALIGN_MAX };
+            let dir = axis(t, x_axis);
+            (v(at) <= hi + ALIGN_OVERSHOOT
+                && v(at) >= lo - ALIGN_OVERSHOOT
+                && at.distance(end) < ALIGN_REACH
+                && unit(now).is_some_and(|u| u.dot(dir) >= most.to_radians().cos()))
+            .then_some(dir)
+        };
+        let t1 = ext.first().filter(|e| fixed.0 && e.0 < 0.5).and_then(|e| near(e, ka, c.p[0], c.p[1] - c.p[0]));
+        let t2 = ext.last().filter(|e| fixed.1 && e.0 >= 0.5).and_then(|e| near(e, kb, c.p[3], c.p[3] - c.p[2]));
+        if t1.is_none() && t2.is_none() {
+            return None;
+        }
+        let pts = self.points(ka, kb, b);
+        if pts.len() < 3 {
+            return None;
+        }
+        let (ka2, kb2) = (Knot { tan: t1.or(ka.tan), ..*ka }, Knot { tan: t2.or(kb.tan), ..*kb });
+        let trial = fit_one(self.opts.tolerance, self.w, &pts, ka2.tan, kb2.tan);
+        self.accept(&trial, ka, kb, b)?;
+        if sum_sq(&pts, &trial.0) > ALIGN_LOSS * ALIGN_LOSS * sum_sq(&pts, c) {
+            return None;
+        }
+        (interior_extrema(&trial.0, fixed).len() + usize::from(t1.is_some()) + usize::from(t2.is_some()) <= ext.len())
+            .then_some(trial.0)
     }
 
     /// Is the stretch from knot `before` across the next `r` knots nearly
