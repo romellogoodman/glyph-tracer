@@ -79,6 +79,12 @@ impl Window {
         self.row_hi = 0;
     }
 
+    /// Give the window's memory back. The window must be empty; the next
+    /// `place` takes what it needs.
+    pub(super) fn release(&mut self) {
+        (self.cells, self.lo, self.hi) = (Vec::new(), Vec::new(), Vec::new());
+    }
+
     #[inline]
     fn touch(&mut self, row: usize, c0: usize, c1: usize) {
         if self.lo[row] >= self.hi[row] {

@@ -161,6 +161,9 @@ impl<'a> Solver<'a> {
         } else {
             sign
         };
+        // That was the one time the window is as large as the image (8 bytes
+        // a pixel); from here on it covers a node's few segments.
+        win.release();
         let target = Target::new(src, mask, level, opts.ramp_sigma, &edge);
         Solver {
             contours,
