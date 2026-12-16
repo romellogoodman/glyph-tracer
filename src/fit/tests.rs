@@ -1131,13 +1131,14 @@ fn dump_knots() {
                 outline::Shape::Cubic(a, b) => format!("cubic ({:.1} {:.1}) ({:.1} {:.1})", a.x, a.y, b.x, b.y),
             };
             eprintln!(
-                "  {k:3} {:9} v{:5} ({:7.2} {:7.2}) bonus {:.2} len {:6.1} {shape}",
+                "  {k:3} {:9} v{:5} ({:7.2} {:7.2}) bonus {:.2} len {:6.1} vtol {:.2} {shape}",
                 format!("{:?}", x.knot.kind),
                 x.knot.i,
                 x.knot.pos.x,
                 x.knot.pos.y,
                 x.knot.bonus,
                 x.knot.pos.distance(next),
+                fitter.vtol[x.knot.i % fitter.ring.n],
             );
         }
     }
