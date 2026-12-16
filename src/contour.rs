@@ -1,7 +1,7 @@
 //! Sub-pixel iso-contours of the ink field.
 
 use crate::Polyline;
-use crate::gray::Gray;
+use crate::gray::{Counted, Gray};
 use kurbo::Point;
 
 #[derive(Clone, Debug)]
@@ -52,10 +52,16 @@ pub struct Contours {
 /// polyline starts at that first crossed edge. Vertices are only deduplicated
 /// (consecutive points closer than 1e-6), never simplified or smoothed.
 pub fn trace(img: &Gray, opts: &ContourOptions) -> Contours {
+    trace_counted(&Counted::new(img), opts)
+}
+
+/// [`trace`], for an image whose gray levels may have been counted already.
+pub(crate) fn trace_counted(src: &Counted, opts: &ContourOptions) -> Contours {
+    let img = src.img;
     let level = match opts.level {
         Some(l) => l,
         None => {
-            let (paper, ink) = img.levels();
+            let (paper, ink) = src.levels();
             0.5 * (paper + ink)
         }
     };

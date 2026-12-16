@@ -113,7 +113,9 @@ pub struct Trace {
 /// runs off the crop is closed along the image's border, since everything
 /// outside the image counts as paper.
 pub fn trace_glyph(img: &gray::Gray, mask: Option<&gray::Gray>, opts: &TraceOptions) -> Trace {
-    let contours = contour::trace(img, &opts.contour);
+    // Both ends of the trace want the image's gray levels counted: once will do.
+    let src = gray::Counted::new(img);
+    let contours = contour::trace_counted(&src, &opts.contour);
     // The contours are fitted together: the size of the whole glyph sets the
     // tolerances (`fit::FitOptions::scale`), not the size of each contour.
     let kept: Vec<Polyline> =
@@ -124,7 +126,7 @@ pub fn trace_glyph(img: &gray::Gray, mask: Option<&gray::Gray>, opts: &TraceOpti
             path.push(*el);
         }
     }
-    let path = refine::refine(&path, img, mask, contours.level, &opts.refine);
+    let path = refine::refine_counted(&path, &src, mask, contours.level, &opts.refine).0;
     Trace { level: contours.level, path }
 }
 

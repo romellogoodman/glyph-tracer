@@ -5,7 +5,7 @@ use super::model::{Contour, Param, Sub};
 use super::target::Target;
 use super::window::{RawCell, Seg, Window};
 use super::{RefineOptions, Stats};
-use crate::gray::Gray;
+use crate::gray::{Counted, Gray};
 use kurbo::{PathEl, Point, Vec2};
 
 /// Step of the differences the control points' velocities are taken with.
@@ -117,12 +117,12 @@ impl<'a> Solver<'a> {
     pub(super) fn new(
         contours: Vec<Contour>,
         subs: &[Sub],
-        img: &'a Gray,
+        src: &Counted<'a>,
         mask: Option<&'a Gray>,
         level: f32,
         opts: &RefineOptions,
     ) -> Self {
-        let (width, height) = (img.width, img.height);
+        let (width, height) = (src.img.width, src.img.height);
         // The accumulation counts ink to the right of an edge that runs
         // down the image, so an outline whose shoelace area is positive
         // (as `contour` winds outer boundaries) accumulates negative.
@@ -161,7 +161,7 @@ impl<'a> Solver<'a> {
         } else {
             sign
         };
-        let target = Target::new(img, mask, level, opts.ramp_sigma, &edge);
+        let target = Target::new(src, mask, level, opts.ramp_sigma, &edge);
         Solver {
             contours,
             width,

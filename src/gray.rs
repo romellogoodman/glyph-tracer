@@ -199,7 +199,11 @@ impl Gray {
     /// Typical paper and ink values: the means of the pixels below and above
     /// the Otsu threshold. Returns (paper, ink) in ink units.
     pub fn levels(&self) -> (f32, f32) {
-        if let Some(scan) = self.eight_bit() {
+        Counted::new(self).levels()
+    }
+
+    fn levels_from(&self, scan: Option<&EightBit>) -> (f32, f32) {
+        if let Some(scan) = scan {
             // One pass has counted the pixels; nothing below reads them again.
             let t = Self::otsu_of(&scan.tally(|v| (v.clamp(0.0, 1.0) * 255.0).round() as usize).0);
             let (n, sum) = scan.tally(|v| (v > t) as usize);
@@ -263,6 +267,28 @@ impl Gray {
         let count: [u64; 256] = std::array::from_fn(|u| count.iter().map(|lane| lane[u] as u64).sum());
         let total: u128 = (0..256).map(|u| count[u] as u128 * EightBit::units(u) as u128).sum();
         (total < 1 << 53).then_some(EightBit { count })
+    }
+}
+
+/// An image together with the count of its gray levels, made the first
+/// time a stage of the trace asks and at most once (`Gray::eight_bit`).
+pub(crate) struct Counted<'a> {
+    pub(crate) img: &'a Gray,
+    scan: std::cell::OnceCell<Option<EightBit>>,
+}
+
+impl<'a> Counted<'a> {
+    pub(crate) fn new(img: &'a Gray) -> Self {
+        Counted { img, scan: std::cell::OnceCell::new() }
+    }
+
+    pub(crate) fn scan(&self) -> Option<&EightBit> {
+        self.scan.get_or_init(|| self.img.eight_bit()).as_ref()
+    }
+
+    /// `Gray::levels`.
+    pub(crate) fn levels(&self) -> (f32, f32) {
+        self.img.levels_from(self.scan())
     }
 }
 
