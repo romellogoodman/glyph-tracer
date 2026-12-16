@@ -134,6 +134,10 @@ pub struct Tuning {
     #[arg(long)]
     no_extrema: bool,
 
+    /// Don't adjust the fitted outline to match the scan's gray values
+    #[arg(long)]
+    no_refine: bool,
+
     /// Keep the outline within this many pixels of the scan's edge
     #[arg(long, value_name = "NUMBER", help = tolerance_help())]
     tolerance: Option<f64>,
@@ -200,6 +204,7 @@ impl Tuning {
         o.fit.line_tolerance = self.line_tolerance;
         o.fit.tolerance = self.tolerance;
         o.fit.extrema = !self.no_extrema;
+        o.refine.enabled = !self.no_refine;
         Ok(o)
     }
 }

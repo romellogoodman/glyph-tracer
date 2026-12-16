@@ -4,6 +4,7 @@
 //!   gray     load a scan crop as an ink field (0 = paper, 1 = ink)
 //!   contour  sub-pixel iso-contours of the ink field (closed polylines)
 //!   fit      polylines -> lines and cubic Beziers that follow type conventions
+//!   refine   adjust the fitted outline, structure untouched, to match the gray scan
 //!   raster   exact-area coverage rendering of an outline (for scoring)
 //!   eval     score outlines against the scan; run a corpus
 //!   potrace  the control trace: run the potrace binary, parse its SVG
@@ -19,6 +20,7 @@ pub mod fit;
 pub mod gray;
 pub mod potrace;
 pub mod raster;
+pub mod refine;
 pub mod svg;
 
 use kurbo::{BezPath, Point};
@@ -31,6 +33,7 @@ pub type Polyline = Vec<Point>;
 pub struct TraceOptions {
     pub contour: contour::ContourOptions,
     pub fit: fit::FitOptions,
+    pub refine: refine::RefineOptions,
 }
 
 #[derive(Clone, Debug)]
@@ -58,6 +61,7 @@ pub fn trace_glyph(img: &gray::Gray, mask: Option<&gray::Gray>, opts: &TraceOpti
             path.push(*el);
         }
     }
+    let path = refine::refine(&path, img, mask, contours.level, &opts.refine);
     Trace { level: contours.level, path }
 }
 
