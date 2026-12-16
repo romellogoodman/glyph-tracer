@@ -51,14 +51,20 @@
 //! 3. **Knots** (`outline::run`, `knots`): a corner between lines goes
 //!    towards their intersection, as far as its allowance lets it. If the
 //!    lines then fail the invariant the corner is round: the lines are cut
-//!    back and the bend is fitted as a curve. Lines that still fail are
+//!    back and the bend is fitted as a curve. A corner with a curve on one
+//!    side or both is treated the same way: the curve is read from beyond
+//!    the corner's rounding (`beyond_rounding`), drawn on, and the corner
+//!    goes towards where it meets the other side, within the same allowance. Lines that still fail are
 //!    given to the curve fitter. Lines are *not* snapped to horizontal or
 //!    vertical.
 //! 4. **Curves** (`fit_curve`, `fit_rec`, `cubic::fit_one`): extrema found on
 //!    the polyline (`extrema`) become knots with exact H/V tangents; each
 //!    stretch between knots is fitted by least squares (Schneider, Graphics
 //!    Gems, 1990) with tangents fixed where they are known, and cut at its
-//!    worst point or its middle while it does not hold.
+//!    worst point or its middle while it does not hold. Next to a corner the
+//!    fit leaves out the vertices in the corner's rounding, as line fits do
+//!    (they are still held to the invariant), so the curve arrives at the
+//!    corner in the direction it had before the scan rounded it.
 //! 5. **Extrema, guaranteed** (`split_extrema`): every cubic is cut at the
 //!    x/y extrema left inside it. The cut is exact (de Casteljau), so the
 //!    shape does not change and the new point's handles are exactly

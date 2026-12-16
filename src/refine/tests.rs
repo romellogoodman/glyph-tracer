@@ -212,7 +212,9 @@ fn a_loose_fit_is_brought_closer_to_the_shape() {
         raster::coverage(path, 70, 80).iter().zip(&truth).map(|(a, b)| (a - b).abs() as f64).sum()
     };
     let (before, after) = (miss(&fit.path), miss(&out));
-    assert!(after < 0.8 * before, "area between outline and shape: {before:.2} px before, {after:.2} px after");
+    // (The fit itself starts closer since curve corners are put where the
+    // curve meets the other side: 20.0 px, from 26.1; refine ends at 16.3, from 20.7.)
+    assert!(after < 0.85 * before, "area between outline and shape: {before:.2} px before, {after:.2} px after");
 }
 
 fn handles(path: &BezPath) -> Vec<(Option<Vec2>, Option<Vec2>)> {

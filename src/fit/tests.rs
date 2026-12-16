@@ -1234,3 +1234,28 @@ fn survey_short() {
         }
     }
 }
+
+#[test]
+fn a_corner_between_a_line_and_a_curve_goes_where_they_would_meet() {
+    // A half disc: the arc leaves the straight side at right angles, level
+    // at both corners, and the scan has rounded both. The corner belongs
+    // where the arc, read beyond the rounding, meets the side, not on the
+    // rounded polyline; and a curve fitted without the rounding leaves the
+    // corner level, so no extra point is needed a pixel further on to mark
+    // the top and the bottom of the arc.
+    let fine = outline((50.0, 20.0), &[A(50.0, 120.0, 100.0, -FRAC_PI_2, FRAC_PI_2), L(50.0, 20.0)]);
+    for seed in [3, 4, 5] {
+        let poly = soften(&sample(&fine, 0.05, seed), 6);
+        let path = fit(&poly, &FitOptions { tolerance: Some(0.8), ..FitOptions::default() });
+        assert_valid(&path);
+        let found = corners(&path);
+        assert_eq!(found.len(), 2, "{found:?}");
+        for truth in [Point::new(50.0, 20.0), Point::new(50.0, 220.0)] {
+            let apex = poly.iter().map(|p| p.distance(truth)).fold(f64::MAX, f64::min);
+            let got = found.iter().map(|p| p.distance(truth)).fold(f64::MAX, f64::min);
+            assert!(apex > 0.7 && got < 0.35, "the polyline comes within {apex:.2} px of the corner, the outline's corner {got:.2}");
+        }
+        let short = segs(&path).iter().filter(|s| s.start().distance(s.end()) < 2.0).count();
+        assert_eq!((counts(&path), short), ((1, 2), 0), "{path:?}");
+    }
+}
