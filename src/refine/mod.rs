@@ -65,7 +65,7 @@ mod target;
 mod tests;
 mod window;
 
-use crate::gray::Gray;
+use crate::gray::{Counted, Gray};
 use kurbo::BezPath;
 
 #[derive(Clone, Debug)]
@@ -114,6 +114,19 @@ pub fn refine_with_stats(
     level: f32,
     opts: &RefineOptions,
 ) -> (BezPath, Stats) {
+    refine_counted(path, &Counted::new(img), mask, level, opts)
+}
+
+/// [`refine_with_stats`], for an image whose gray levels may have been
+/// counted already.
+pub(crate) fn refine_counted(
+    path: &BezPath,
+    src: &Counted,
+    mask: Option<&Gray>,
+    level: f32,
+    opts: &RefineOptions,
+) -> (BezPath, Stats) {
+    let img = src.img;
     let usable = opts.enabled
         && opts.sweeps > 0
         && opts.max_move > 0.0
@@ -136,7 +149,7 @@ pub fn refine_with_stats(
     if contours.is_empty() {
         return (path.clone(), Stats::default());
     }
-    let mut solver = solve::Solver::new(contours, &subs, img, mask, level, opts);
+    let mut solver = solve::Solver::new(contours, &subs, src, mask, level, opts);
     let stats = solver.run();
     let out = model::write(&solver.contours, &subs);
     // Nor may the outline grow past both the crop and where `fit` left it.

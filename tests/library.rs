@@ -295,13 +295,10 @@ fn options_that_are_not_numbers_do_not_panic_or_hang() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// Known to fail: `fit::geom::Neighbours::across` walks a square of grid
-/// cells whose side grows with the tolerance and is never clamped to the
-/// grid, so the work is quadratic in the tolerance (0.03 s at the default,
-/// 0.3 s at 50 px, minutes at 500 px), and at infinity the cell index
-/// overflows (a panic in a debug build). Run with `-- --ignored`.
+/// The thickness lookup (`fit::geom::Neighbours::across`) once walked a
+/// square of grid cells whose side grew with the tolerance: quadratic work,
+/// and an overflow at infinity. It reads no more than the grid now.
 #[test]
-#[ignore = "fit::geom::Neighbours::across is unbounded in the tolerance"]
 fn a_huge_tolerance_does_not_panic_or_hang() {
     for v in [500.0, 1e6, 1e300, f64::INFINITY] {
         let mut opts = TraceOptions::default();

@@ -2,7 +2,8 @@
 //! every piece must hold, and the passes that tidy the result.
 
 use super::Fitter;
-use super::cubic::{Cubic, Trial, fit_one, smoothed};
+use super::clock::{self, Pass};
+use super::cubic::{Cubic, Trial, smoothed};
 use super::geom::*;
 use super::structure::{Kind, Piece};
 use kurbo::{BezPath, PathEl, Point, Vec2};
@@ -108,6 +109,7 @@ fn toward(from: Point, to: Point, max: f64) -> Point {
 impl Fitter<'_> {
     pub(super) fn run(&self) -> Option<Vec<Node>> {
         let n = self.ring.n;
+        clock::switch(Pass::Structure);
         let (corners, seam) = self.find_corners();
         let mut is_corner = vec![false; n];
         for &c in &corners {
@@ -142,6 +144,7 @@ impl Fitter<'_> {
         // and the bend between is left to the curve fitter. A line that does
         // not hold the invariant once its ends are settled is not a line
         // either. After each change the knots are settled again.
+        clock::switch(Pass::Knots);
         let mut settled = vec![false; n];
         let knots = loop {
             pieces = self.join_curves(pieces, &is_corner);
@@ -206,6 +209,7 @@ impl Fitter<'_> {
             }
         };
 
+        clock::switch(Pass::Curves);
         let mut nodes: Vec<Node> = Vec::new();
         if pieces.is_empty() {
             self.fit_closed(seam, &mut nodes);
@@ -227,9 +231,11 @@ impl Fitter<'_> {
         for x in nodes.iter_mut() {
             x.knot.i %= n;
         }
+        clock::switch(Pass::Extrema);
         if self.opts.extrema {
             nodes = self.split_extrema(nodes);
         }
+        clock::switch(Pass::Merge);
         self.merge(&mut nodes);
         Some(nodes)
     }
@@ -449,7 +455,7 @@ impl Fitter<'_> {
         q.push(pts[0]);
         q.extend_from_slice(&pts[1 + skip.0..n - 1 - skip.1]);
         q.push(pts[n - 1]);
-        let (cubic, err, at) = fit_one(self.opts.tolerance, self.w, &q, ka.tan, kb.tan);
+        let (cubic, err, at) = super::cubic::fit_one(self.opts.tolerance, self.w, &q, ka.tan, kb.tan);
         (cubic, err, if at == 0 { 0 } else { (at + skip.0).min(n - 1) })
     }
 
@@ -464,7 +470,7 @@ impl Fitter<'_> {
                 return Some((shape, trial.0));
             }
         }
-        let trial = fit_one(self.opts.tolerance, self.w, pts, ka.tan, kb.tan);
+        let trial = self.fit_one(pts, ka, kb);
         self.accept(&trial, ka, kb, b).map(|shape| (shape, trial.0))
     }
 
@@ -647,7 +653,7 @@ impl Fitter<'_> {
             nodes.push(Node { knot: ka, shape: self.tiny(&ka, &kb, b) });
             return;
         }
-        let trial = fit_one(self.opts.tolerance, self.w, &pts, ka.tan, kb.tan);
+        let trial = self.fit_one(&pts, &ka, &kb);
         self.fit_rec(ka, kb, b, &pts, trial, nodes);
     }
 
@@ -680,7 +686,6 @@ impl Fitter<'_> {
         // even); the one whose halves fit better wins.
         let n = pts.len();
         let (p0, p3) = (pts[0], pts[n - 1]);
-        let tol = self.opts.tolerance;
         let cum = cumulative(pts);
         let len = cum[n - 1];
         let middle = cum.partition_point(|&s| s < 0.5 * len);
@@ -710,8 +715,8 @@ impl Fitter<'_> {
             left[k] = pos;
             let mut right = pts[k..].to_vec();
             right[0] = pos;
-            let lt = (k >= 2).then(|| fit_one(tol, self.w, &left, ka.tan, knot.tan));
-            let rt = (n - k >= 3).then(|| fit_one(tol, self.w, &right, knot.tan, kb.tan));
+            let lt = (k >= 2).then(|| self.fit_one(&left, &ka, &knot));
+            let rt = (n - k >= 3).then(|| self.fit_one(&right, &knot, &kb));
             let score = lt.map_or(0.0, |f| f.1).max(rt.map_or(0.0, |f| f.1));
             if choice.as_ref().is_none_or(|c| score < c.score) {
                 choice = Some(Split { score, knot, left, right, halves: [lt, rt] });

@@ -1,7 +1,7 @@
 //! Sub-pixel iso-contours of the ink field.
 
 use crate::Polyline;
-use crate::gray::Gray;
+use crate::gray::{Counted, Gray};
 use kurbo::Point;
 
 #[derive(Clone, Debug)]
@@ -52,10 +52,16 @@ pub struct Contours {
 /// polyline starts at that first crossed edge. Vertices are only deduplicated
 /// (consecutive points closer than 1e-6), never simplified or smoothed.
 pub fn trace(img: &Gray, opts: &ContourOptions) -> Contours {
+    trace_counted(&Counted::new(img), opts)
+}
+
+/// [`trace`], for an image whose gray levels may have been counted already.
+pub(crate) fn trace_counted(src: &Counted, opts: &ContourOptions) -> Contours {
+    let img = src.img;
     let level = match opts.level {
         Some(l) => l,
         None => {
-            let (paper, ink) = img.levels();
+            let (paper, ink) = src.levels();
             0.5 * (paper + ink)
         }
     };
@@ -65,137 +71,171 @@ pub fn trace(img: &Gray, opts: &ContourOptions) -> Contours {
         return Contours { level, polylines: Vec::new() };
     }
 
-    let blurred;
-    let field = if opts.blur_sigma > 0.0 {
-        blurred = img.blur(opts.blur_sigma);
-        &blurred
-    } else {
-        img
-    };
-
     // Padded sample grid: padded (x, y) is image pixel (x - 1, y - 1), whose
-    // sample sits at image position (x - 0.5, y - 0.5).
-    let (w, h) = (field.width, field.height);
+    // sample sits at image position (x - 0.5, y - 0.5). The blur writes
+    // straight into it (and copies the image when there is none to do).
+    let (w, h) = (img.width, img.height);
     let (pw, ph) = (w + 2, h + 2);
     let mut p = vec![0.0f32; pw * ph];
-    for y in 0..h {
-        p[(y + 1) * pw + 1..(y + 1) * pw + 1 + w].copy_from_slice(&field.ink[y * w..(y + 1) * w]);
-    }
+    img.blur_into(opts.blur_sigma, &mut p, pw, pw + 1);
 
     // Every grid edge has an id: 2 * (y * pw + x) for the horizontal edge from
     // sample (x, y) to (x + 1, y), and that plus 1 for the vertical edge from
     // (x, y) to (x, y + 1). Segments are directed with ink on the right hand
     // (seen on screen, y down), which makes outer boundaries wind with
     // positive shoelace area in image coordinates. Each crossed edge is then
-    // the start of exactly one segment, so the whole contour set is the
-    // permutation `next` over crossed edges.
-    const NONE: u32 = u32::MAX;
-    assert!(2 * pw * ph < NONE as usize, "image too large to contour");
-    let mut next = vec![NONE; 2 * pw * ph];
-    for y in 0..ph - 1 {
-        let (r0, r1) = (y * pw, (y + 1) * pw);
-        let mut left = (p[r0] > level) as u8 | ((p[r1] > level) as u8) << 3;
-        for x in 0..pw - 1 {
-            let (tr, br) = (p[r0 + x + 1] > level, p[r1 + x + 1] > level);
-            // bits: 1 = top-left, 2 = top-right, 4 = bottom-right, 8 = bottom-left
-            let case = left | (tr as u8) << 1 | (br as u8) << 2;
-            left = (tr as u8) | (br as u8) << 3;
-            if case == 0 || case == 15 {
-                continue;
-            }
-            let t = (2 * (r0 + x)) as u32;
-            let b = (2 * (r1 + x)) as u32;
-            let l = t + 1;
-            let r = t + 3;
-            let mut link = |from: u32, to: u32| next[from as usize] = to;
-            match case {
-                1 => link(t, l),
-                2 => link(r, t),
-                4 => link(b, r),
-                8 => link(l, b),
-                3 => link(r, l),
-                6 => link(b, t),
-                12 => link(l, r),
-                9 => link(t, b),
-                14 => link(l, t),
-                13 => link(t, r),
-                11 => link(r, b),
-                7 => link(b, l),
-                5 | 10 => {
-                    let center = 0.25 * (p[r0 + x] + p[r0 + x + 1] + p[r1 + x] + p[r1 + x + 1]);
-                    match (case, center > level) {
-                        // ink corners joined through the center
-                        (5, true) => {
-                            link(t, r);
-                            link(b, l);
-                        }
-                        (5, false) => {
-                            link(t, l);
-                            link(b, r);
-                        }
-                        (_, true) => {
-                            link(l, t);
-                            link(r, b);
-                        }
-                        (_, false) => {
-                            link(r, t);
-                            link(l, b);
-                        }
-                    }
-                }
-                _ => unreachable!(),
+    // the start of exactly one segment, in one of the two cells it borders,
+    // so the whole contour set is a permutation of the crossed edges (`next`
+    // below). It is not stored: an edge is crossed when its two samples lie
+    // either side of the level, which one bit per sample says, and where a
+    // contour goes from an edge is read off the cell when it gets there.
+    let ink = |i: usize| p[i] > level;
+    let words = pw.div_ceil(64);
+    let mut inked = vec![0u64; words * (ph + 1)];
+    for (row, bits) in p.chunks_exact(pw).zip(inked.chunks_exact_mut(words)) {
+        for (chunk, word) in row.chunks(64).zip(bits) {
+            for (b, &v) in chunk.iter().enumerate() {
+                *word |= ((v > level) as u64) << b;
             }
         }
     }
+    // The edge after `e` on its contour. Which of the two cells beside `e`
+    // the segment from it lies in follows from which of its samples is ink.
+    let next = |e: usize| -> usize {
+        let i = e / 2;
+        // The cell's top-left sample, and the side of the cell `e` is.
+        let (cell, from) = match (e.is_multiple_of(2), ink(i)) {
+            (true, true) => (i, Side::Top),
+            (true, false) => (i - pw, Side::Bottom),
+            (false, true) => (i - 1, Side::Right),
+            (false, false) => (i, Side::Left),
+        };
+        let (r0, r1) = (cell, cell + pw);
+        // bits: 1 = top-left, 2 = top-right, 4 = bottom-right, 8 = bottom-left
+        let case = ink(r0) as u8 | (ink(r0 + 1) as u8) << 1 | (ink(r1 + 1) as u8) << 2 | (ink(r1) as u8) << 3;
+        // A saddle is resolved by the value at the cell's center: ink
+        // corners are joined through it when it is ink.
+        let center = || 0.25 * (p[r0] + p[r0 + 1] + p[r1] + p[r1 + 1]) > level;
+        let to = match (case, from) {
+            (1, _) | (3, _) | (7, _) => Side::Left,
+            (2, _) | (6, _) | (14, _) => Side::Top,
+            (4, _) | (12, _) | (13, _) => Side::Right,
+            (8, _) | (9, _) | (11, _) => Side::Bottom,
+            (5, Side::Top) => {
+                if center() {
+                    Side::Right
+                } else {
+                    Side::Left
+                }
+            }
+            (5, _) => {
+                if center() {
+                    Side::Left
+                } else {
+                    Side::Right
+                }
+            }
+            (10, Side::Left) => {
+                if center() {
+                    Side::Top
+                } else {
+                    Side::Bottom
+                }
+            }
+            (10, _) => {
+                if center() {
+                    Side::Bottom
+                } else {
+                    Side::Top
+                }
+            }
+            _ => unreachable!("an edge that is not crossed"),
+        };
+        match to {
+            Side::Top => 2 * r0,
+            Side::Bottom => 2 * r1,
+            Side::Left => 2 * r0 + 1,
+            Side::Right => 2 * (r0 + 1) + 1,
+        }
+    };
 
-    let vertex = |e: u32| -> Point {
-        let idx = (e / 2) as usize;
+    let vertex = |e: usize| -> Point {
+        let idx = e / 2;
         let (x, y) = ((idx % pw) as f64, (idx / pw) as f64);
         let a = p[idx];
-        let b = if e % 2 == 0 { p[idx + 1] } else { p[idx + pw] };
+        let b = if e.is_multiple_of(2) { p[idx + 1] } else { p[idx + pw] };
         let t = ((level - a) as f64 / (b - a) as f64).clamp(0.0, 1.0);
-        if e % 2 == 0 { Point::new(x - 0.5 + t, y - 0.5) } else { Point::new(x - 0.5, y - 0.5 + t) }
+        if e.is_multiple_of(2) { Point::new(x - 0.5 + t, y - 0.5) } else { Point::new(x - 0.5, y - 0.5 + t) }
     };
 
     const EPS2: f64 = 1e-12; // (1e-6)^2
     let mut found: Vec<(f64, Polyline)> = Vec::new();
-    for start in 0..next.len() {
-        if next[start] == NONE {
-            continue;
-        }
-        let mut poly: Polyline = Vec::new();
-        let mut e = start as u32;
-        loop {
-            let n = next[e as usize];
-            debug_assert!(n != NONE, "open contour");
-            if n == NONE {
-                break;
+    // Crossed edges already on a contour, one bit per edge id.
+    let mut done = vec![0u64; (2 * pw * ph).div_ceil(64)];
+    // Contours start at their first crossed edge in order of id: by row,
+    // along the row, the horizontal edge of a sample before its vertical one.
+    for y in 0..ph {
+        for w in 0..words {
+            let (here, below) = (inked[y * words + w], inked[(y + 1) * words + w]);
+            let after = if w + 1 < words { inked[y * words + w + 1] } else { 0 };
+            let across = here ^ (here >> 1 | after << 63);
+            let down = here ^ below;
+            let mut crossed = across | down;
+            while crossed != 0 {
+                let bit = crossed.trailing_zeros() as usize;
+                crossed &= crossed - 1;
+                let sample = y * pw + w * 64 + bit;
+                for start in [2 * sample, 2 * sample + 1] {
+                    let is_crossed = if start.is_multiple_of(2) { across } else { down } >> bit & 1 == 1;
+                    if !is_crossed || done[start / 64] >> (start % 64) & 1 == 1 {
+                        continue;
+                    }
+                    let mut poly: Polyline = Vec::new();
+                    let mut e = start;
+                    loop {
+                        done[e / 64] |= 1 << (e % 64);
+                        let v = vertex(e);
+                        if poly.last().is_none_or(|q: &Point| (*q - v).hypot2() >= EPS2) {
+                            poly.push(v);
+                        }
+                        e = next(e);
+                        if e == start {
+                            break;
+                        }
+                    }
+                    finish(poly, opts.min_area, &mut found);
+                }
             }
-            next[e as usize] = NONE;
-            let v = vertex(e);
-            if poly.last().is_none_or(|q: &Point| (*q - v).hypot2() >= EPS2) {
-                poly.push(v);
-            }
-            e = n;
-            if e as usize == start {
-                break;
-            }
         }
-        while poly.len() > 1 && (poly[0] - poly[poly.len() - 1]).hypot2() < EPS2 {
-            poly.pop();
-        }
-        if poly.len() < 3 {
-            continue;
-        }
-        let area = signed_area(&poly);
-        if area.abs() < opts.min_area {
-            continue;
-        }
-        found.push((area, poly));
     }
     // Stable sort: equal areas keep scan order.
     found.sort_by(|a, b| b.0.abs().total_cmp(&a.0.abs()));
     Contours { level, polylines: found.into_iter().map(|(_, poly)| poly).collect() }
+}
+
+/// A side of a marching-squares cell.
+#[derive(Clone, Copy)]
+enum Side {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+/// Close a traced polyline and keep it if it is large enough.
+fn finish(mut poly: Polyline, min_area: f64, found: &mut Vec<(f64, Polyline)>) {
+    const EPS2: f64 = 1e-12; // (1e-6)^2
+    while poly.len() > 1 && (poly[0] - poly[poly.len() - 1]).hypot2() < EPS2 {
+        poly.pop();
+    }
+    if poly.len() < 3 {
+        return;
+    }
+    let area = signed_area(&poly);
+    if area.abs() < min_area {
+        return;
+    }
+    found.push((area, poly));
 }
 
 /// Shoelace signed area of a closed polyline. In image coordinates (y down)

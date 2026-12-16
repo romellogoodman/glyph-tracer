@@ -88,7 +88,7 @@ fn kinds(path: &BezPath) -> Vec<u8> {
 /// The refine objective of `path`, computed with the scoring rasteriser.
 fn objective(path: &BezPath, img: &Gray, mask: Option<&Gray>, opts: &RefineOptions, sigma: f32) -> f64 {
     let cov = raster::coverage(path, img.width, img.height);
-    let mut target = Target::new(img, mask, level(img), Some(opts.ramp_sigma.unwrap_or(sigma)), &[]);
+    let mut target = Target::new(&crate::gray::Counted::new(img), mask, level(img), Some(opts.ramp_sigma.unwrap_or(sigma)), &[]);
     (0..cov.len()).filter_map(|i| target.at(i).map(|t| ((cov[i] - t) as f64).powi(2))).sum()
 }
 

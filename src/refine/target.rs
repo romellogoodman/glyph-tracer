@@ -30,7 +30,7 @@
 //! one that is too large pushes edges to pixel boundaries instead. The
 //! probe shows both, and that the measured width does neither.
 
-use crate::gray::Gray;
+use crate::gray::{Counted, Gray};
 use std::sync::OnceLock;
 
 /// Entries in the scan-to-coverage table.
@@ -67,13 +67,22 @@ pub(super) fn probit(p: f64) -> f64 {
 /// `Gray::levels` (the means of the pixels below and above the Otsu
 /// threshold) in one pass over the image instead of two: the histogram
 /// keeps each bin's sum beside its count.
-pub(super) fn levels(img: &Gray) -> (f32, f32) {
+pub(super) fn levels(src: &Counted) -> (f32, f32) {
+    let img = src.img;
+    let bin_of = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as usize;
     let mut count = [0u32; 256];
     let mut sum = [0.0f64; 256];
-    for &v in &img.ink {
-        let bin = (v.clamp(0.0, 1.0) * 255.0 + 0.5) as usize;
-        count[bin] += 1;
-        sum[bin] += v as f64;
+    if let Some(scan) = src.scan() {
+        // An 8-bit scan has been counted value by value, and gives the sums
+        // the loop below would, to the last bit (`Gray::eight_bit`).
+        let (n, exact) = scan.tally(bin_of);
+        (count, sum) = (n.map(|c| c as u32), exact);
+    } else {
+        for &v in &img.ink {
+            let bin = bin_of(v);
+            count[bin] += 1;
+            sum[bin] += v as f64;
+        }
     }
     let total: u64 = count.iter().map(|&c| c as u64).sum();
     let sum_all: f64 = count.iter().enumerate().map(|(i, &c)| i as f64 * c as f64).sum();
@@ -124,8 +133,9 @@ impl<'a> Target<'a> {
     /// `level` is the contour's iso-level in ink units. `ramp_sigma`: the ramp
     /// width in pixels, `None` to measure it on `edge` (image indices of
     /// pixels the outline crosses); 0 compares with the raw scan.
-    pub(super) fn new(img: &'a Gray, mask: Option<&'a Gray>, level: f32, ramp_sigma: Option<f32>, edge: &[usize]) -> Self {
-        let (paper, ink) = levels(img);
+    pub(super) fn new(src: &Counted<'a>, mask: Option<&'a Gray>, level: f32, ramp_sigma: Option<f32>, edge: &[usize]) -> Self {
+        let img = src.img;
+        let (paper, ink) = levels(src);
         let inv_span = 1.0 / (ink - paper).max(1e-3);
         let s_level = (((level - paper) * inv_span) as f64).clamp(0.05, 0.95);
         let mut t = Target { img, mask, paper, inv_span, lut: Vec::new(), cache: vec![0.0; img.ink.len()], sigma: 0.0 };
@@ -241,7 +251,7 @@ mod tests {
             let (x, y) = ((i % 40) as f32, (i / 40) as f32);
             *v = (0.08 + 0.8 / (1.0 + (-(x - 17.3)).exp()) + 0.05 * (0.7 * y).sin()).clamp(0.0, 1.0);
         }
-        let (want, got) = (img.levels(), levels(&img));
+        let (want, got) = (img.levels(), levels(&Counted::new(&img)));
         assert!((want.0 - got.0).abs() < 1e-5 && (want.1 - got.1).abs() < 1e-5, "{want:?} vs {got:?}");
     }
 
