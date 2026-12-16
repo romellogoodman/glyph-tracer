@@ -58,6 +58,9 @@ const EVAL_AFTER: &str = "\x1b[1;35mExamples:\x1b[0m
 #[command(
     name = "glyph-tracer",
     version,
+    // The global --version reaches every command, so each needs the version
+    // (clap asserts this in debug builds).
+    propagate_version = true,
     about = "Trace printed letters from grayscale scans into type-ready outlines",
     override_usage = "glyph-tracer <command> [options]",
     help_template = TEMPLATE,
@@ -265,16 +268,12 @@ pub fn run() -> i32 {
         Ok(cli) => cli,
         Err(e) => match e.kind() {
             ErrorKind::DisplayHelp | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
-                print_help(&e, &ui);
-                return 0;
+                return finish(print_help(&e.render().ansi().to_string(), &ui), &ui);
             }
             ErrorKind::DisplayVersion => {
-                if json {
-                    println!("{}", serde_json::json!({ "version": env!("CARGO_PKG_VERSION") }));
-                } else {
-                    println!("{}", env!("CARGO_PKG_VERSION"));
-                }
-                return 0;
+                let version = env!("CARGO_PKG_VERSION");
+                let text = if json { serde_json::json!({ "version": version }).to_string() } else { version.to_string() };
+                return finish(ui::answer(&format!("{text}\n")), &ui);
             }
             _ => {
                 let err = usage_error(&e, &raw);
@@ -287,17 +286,20 @@ pub fn run() -> i32 {
     let result = match cli.command {
         None => {
             // A bare `glyph-tracer` shows help and succeeds.
-            let help = command().render_help().ansi().to_string();
-            print!("{}", if ui.out.color { help } else { strip_ansi(&help) });
-            return 0;
+            print_help(&command().render_help().ansi().to_string(), &ui)
         }
         Some(Command::Trace(args)) => guard("trace", || trace::run(&args, &ui)),
         Some(Command::Eval(args)) => guard("eval", || eval::run(&args, &ui)),
     };
+    finish(result, &ui)
+}
+
+/// Report a failure, if there is one, and turn the result into an exit code.
+fn finish(result: error::Result<()>, ui: &Ui) -> i32 {
     match result {
         Ok(()) => 0,
         Err(err) => {
-            err.report(&ui);
+            err.report(ui);
             err.exit_code()
         }
     }
@@ -305,9 +307,8 @@ pub fn run() -> i32 {
 
 /// Help goes to stdout. clap colors its own parts by stream; the section
 /// headings we wrote into the after-help text are stripped when color is off.
-fn print_help(e: &clap::Error, ui: &Ui) {
-    let text = e.render().ansi().to_string();
-    print!("{}", if ui.out.color { text } else { strip_ansi(&text) });
+fn print_help(text: &str, ui: &Ui) -> error::Result<()> {
+    if ui.out.color { ui::answer(text) } else { ui::answer(&strip_ansi(text)) }
 }
 
 fn strip_ansi(s: &str) -> String {

@@ -2,6 +2,16 @@
 name = "glyph-tracer"
 version = "0.1.0"
 edition = "2024"
+# Let chains in edition 2024, and the image crate, need 1.88.
+rust-version = "1.88"
+description = "Trace printed letters from grayscale scans into type-ready Bézier outlines"
+license = "MIT"
+repository = "https://github.com/romellogoodman/glyph-tracer"
+readme = "README.md"
+keywords = ["tracing", "vectorization", "font", "bezier", "potrace"]
+categories = ["command-line-utilities", "graphics", "multimedia::images"]
+# Used from this repository; not published to crates.io.
+publish = false
 
 [dependencies]
 anyhow = "1.0.105"

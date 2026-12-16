@@ -7,7 +7,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use super::error::{Class, CliError, Result, cause};
-use super::ui::{Ui, duration};
+use super::ui::{Ui, answer, duration};
 use super::{Tuning, write_atomic};
 use glyph_tracer::{gray::Gray, svg, trace_glyph};
 
@@ -114,13 +114,12 @@ pub fn run(args: &TraceArgs, ui: &Ui) -> Result<()> {
             },
             "outcome": "traced",
         });
-        println!("{}", if ui.out.tty { serde_json::to_string_pretty(&doc).unwrap() } else { doc.to_string() });
-        return Ok(());
+        return answer(&format!("{}\n", if ui.out.tty { serde_json::to_string_pretty(&doc).unwrap() } else { doc.to_string() }));
     }
 
     match to_file {
         // The SVG is the answer: it goes to stdout alone, with nothing on stderr.
-        None => print!("{document}"),
+        None => answer(&document)?,
         Some(path) => {
             ui.done("Traced", &args.input.display().to_string());
             ui.row("Output", &path.display().to_string());
@@ -131,7 +130,7 @@ pub fn run(args: &TraceArgs, ui: &Ui) -> Result<()> {
             ui.row("Time", &duration(seconds));
             // A script capturing stdout gets the path of what was written.
             if !ui.out.tty {
-                println!("{}", path.display());
+                answer(&format!("{}\n", path.display()))?;
             }
         }
     }

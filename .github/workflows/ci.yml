@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTDOCFLAGS: -D warnings
+
+jobs:
+  test:
+    name: Build, test, docs (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # potrace is the control the eval tests score against. Tests that need
+      # it skip themselves when it is missing, so install it to run them.
+      - name: Install potrace (macOS)
+        if: runner.os == 'macOS'
+        run: brew install potrace
+
+      - name: Install potrace (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y potrace
+
+      - name: Build
+        run: cargo build --release --locked
+
+      # The corpus is not in the repository (scripts/corpus.py downloads it),
+      # so nothing here reads it; the tests that do are #[ignore]d.
+      - name: Test
+        run: cargo test --release --locked
+
+      - name: Docs
+        run: cargo doc --no-deps --locked

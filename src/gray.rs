@@ -70,14 +70,18 @@ impl Gray {
             (true, false) => im
                 .to_luma_alpha8()
                 .as_raw()
-                .chunks_exact(2)
-                .map(|p| (1.0 - p[0] as f32 / 255.0) * (p[1] as f32 / 255.0))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&[luma, alpha]| (1.0 - luma as f32 / 255.0) * (alpha as f32 / 255.0))
                 .collect(),
             (true, true) => im
                 .to_luma_alpha16()
                 .as_raw()
-                .chunks_exact(2)
-                .map(|p| (1.0 - p[0] as f32 / 65535.0) * (p[1] as f32 / 65535.0))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&[luma, alpha]| (1.0 - luma as f32 / 65535.0) * (alpha as f32 / 65535.0))
                 .collect(),
         };
         Gray { width, height, ink }
@@ -104,11 +108,13 @@ impl Gray {
 
     /// Separable Gaussian blur with a standard deviation of `sigma` pixels;
     /// edges are extended by clamping. A `sigma` that is zero, negative or
-    /// not finite returns a copy.
+    /// not finite returns a copy, and one larger than the image is taken as
+    /// the image's longer side (past that there is nothing left to blur).
     pub fn blur(&self, sigma: f32) -> Gray {
         if !(sigma > 0.0 && sigma.is_finite()) || self.ink.is_empty() {
             return self.clone();
         }
+        let sigma = sigma.min(self.width.max(self.height) as f32);
         let r = (sigma * 3.0).ceil() as i64;
         let mut k: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
         let sum: f32 = k.iter().sum();
