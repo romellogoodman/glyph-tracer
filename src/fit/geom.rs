@@ -118,6 +118,11 @@ pub(super) struct Ring {
     /// Prefix sums of x, y, xx, xy, yy (relative to `origin`), for O(1) line fits.
     pub(super) origin: Point,
     pub(super) sums: Vec<[f64; 5]>,
+    /// Where to start looking for an arc length in `s`: entry `k` is the
+    /// number of entries of `s` at or below `k / per`. Arc length runs nearly
+    /// evenly along a contour, so the answer is a step or two from there.
+    hint: Vec<u32>,
+    per: f64,
 }
 
 impl Ring {
@@ -135,21 +140,64 @@ impl Ring {
             acc = [acc[0] + x, acc[1] + y, acc[2] + x * x, acc[3] + x * y, acc[4] + y * y];
             sums.push(acc);
         }
-        Ring { n, len, p, s, origin, sums }
+        // About one entry of `hint` per vertex.
+        let total = s[s.len() - 1];
+        let per = if total > 0.0 && (s.len() as f64 / total).is_finite() { s.len() as f64 / total } else { 0.0 };
+        let mut hint = Vec::with_capacity(s.len() + 2);
+        let mut i = 0;
+        for k in 0..s.len() + 2 {
+            let reach = k as f64 / per;
+            while i < s.len() && s[i] <= reach {
+                i += 1;
+            }
+            hint.push(i as u32);
+        }
+        Ring { n, len, p, s, origin, sums, hint, per }
     }
 
+    /// How many entries of `s` are at or below `s` (`strict`: below it).
+    /// What `partition_point` gives, found from the hint instead of by
+    /// bisection: the hint may be off either way, and both loops put it right.
+    #[inline]
+    fn count(&self, s: f64, strict: bool) -> usize {
+        let before = |v: f64| if strict { v < s } else { v <= s };
+        // (A negative or NaN `s` becomes entry 0; one past the end, the last.)
+        let k = ((s * self.per) as usize).min(self.hint.len() - 1);
+        let mut i = self.hint[k] as usize;
+        while i > 0 && !before(self.s[i - 1]) {
+            i -= 1;
+        }
+        while i < self.s.len() && before(self.s[i]) {
+            i += 1;
+        }
+        i
+    }
+
+    /// The point at arc length `s` (see `point_at`, which this is).
     pub(super) fn at(&self, s: f64) -> Point {
-        point_at(&self.p, &self.s, s)
+        let last = self.p.len() - 1;
+        if s <= 0.0 {
+            return self.p[0];
+        }
+        if s >= self.s[last] {
+            return self.p[last];
+        }
+        let i = self.count(s, false).clamp(1, last);
+        let span = self.s[i] - self.s[i - 1];
+        if span <= 0.0 {
+            return self.p[i];
+        }
+        self.p[i - 1].lerp(self.p[i], (s - self.s[i - 1]) / span)
     }
 
     /// First index whose arc length is >= `s`.
     pub(super) fn idx_ge(&self, s: f64) -> usize {
-        self.s.partition_point(|&v| v < s).min(self.s.len() - 1)
+        self.count(s, true).min(self.s.len() - 1)
     }
 
     /// Last index whose arc length is <= `s`.
     pub(super) fn idx_le(&self, s: f64) -> usize {
-        self.s.partition_point(|&v| v <= s).saturating_sub(1)
+        self.count(s, false).saturating_sub(1)
     }
 
     /// Turn, in degrees, between the chord over the `w` of arc before `s` and
