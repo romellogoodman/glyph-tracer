@@ -60,7 +60,10 @@ All of it lives in `src/cli/`. The library (`src/*.rs`) never prints.
 
 - `--output` replaces an existing file without `--force`. The file is named
   on the command line and the tool is re-run constantly in a pipeline.
-- Defaults read `[default: 0.35]` (clap's form), so they are generated from
-  `TraceOptions::default()` and can't go stale.
+- Defaults read `[default: 35]` (clap's form), so they are generated from
+  `TraceOptions::default()` and can't go stale. `--tolerance` and
+  `--line-tolerance` have no fixed default (they follow the letter's size);
+  their help states the rule in the same form, built from the constants in
+  `src/fit/mod.rs`.
 - Global options are listed in full in every help screen.
 - `trace` with the SVG on stdout prints no receipt on stderr.

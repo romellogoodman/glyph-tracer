@@ -3,7 +3,7 @@
 //! Stages, each in its own module:
 //!   gray     load a scan crop as an ink field (0 = paper, 1 = ink)
 //!   contour  sub-pixel iso-contours of the ink field (closed polylines)
-//!   fit      polylines -> cubic Beziers that follow type conventions
+//!   fit      polylines -> lines and cubic Beziers that follow type conventions
 //!   raster   exact-area coverage rendering of an outline (for scoring)
 //!   eval     score outlines against the scan; run a corpus
 //!   potrace  the control trace: run the potrace binary, parse its SVG

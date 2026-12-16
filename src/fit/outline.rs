@@ -19,6 +19,7 @@ const SHARPEN_PART: f64 = 0.25;
 /// pixel from the one it has; it is left out when the curve passes its end
 /// points by less than this many pixels.
 const OVERSHOOT: f64 = 0.05;
+/// ...and the knot would be less than this many pixels from the one that is there.
 const CLOSE: f64 = 1.0;
 /// The extra room a sharpened corner is given fades out over this many times
 /// the distance it was moved.
@@ -30,6 +31,7 @@ const KNOT_SLACK: f64 = 0.5;
 /// a little stricter than what `eval` counts.
 const EXTREMUM_END_T: f64 = 0.018;
 const BULGE: f64 = 0.45;
+const EXTREMUM_NEAR_T: f64 = 0.002;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum KnotKind {
@@ -203,11 +205,6 @@ impl Fitter<'_> {
             nodes = self.split_extrema(nodes);
         }
         self.merge(&mut nodes);
-        if std::env::var("GT_DEBUG").is_ok() {
-            let count = |kind: KnotKind| nodes.iter().filter(|x| x.knot.kind == kind).count();
-            let lines = nodes.iter().filter(|x| matches!(x.shape, Shape::Line)).count();
-            eprintln!("KINDS corner {} lineend {} extremum {} split {} lines {} total {}", count(KnotKind::Corner), count(KnotKind::LineEnd), count(KnotKind::Extremum), count(KnotKind::Split), lines, nodes.len());
-        }
         Some(nodes)
     }
 
@@ -254,7 +251,7 @@ impl Fitter<'_> {
                 // How far this corner may be moved off the polyline: a
                 // fraction of the room around it.
                 let room = || {
-                    let most = tol + super::env("GT_SHARPEN", SHARPEN_MAX);
+                    let most = tol + SHARPEN_MAX;
                     let across = self.near.across(self.id, idx % r.n, most / SHARPEN_PART);
                     let before = apex.distance(r.p[pieces[prev(i)].i0]);
                     let after = apex.distance(r.p[pieces[i].i1]);
@@ -527,7 +524,7 @@ impl Fitter<'_> {
             if choice.as_ref().is_some_and(|c| c.knot.i == i) {
                 continue;
             }
-            let reach = (super::env("GT_TANFRAC", 0.0) * len).clamp(self.w, super::env("GT_TANMAX", 4.0) * self.w).min(cum[k]).min(len - cum[k]);
+            let reach = self.w.min(cum[k]).min(len - cum[k]);
             let tangent = unit(point_at(pts, &cum, cum[k] + reach) - point_at(pts, &cum, cum[k] - reach))
                 .or_else(|| unit(pts[k + 1] - pts[k - 1]))
                 .or_else(|| unit(p3 - p0))
@@ -656,7 +653,7 @@ impl Fitter<'_> {
                     } else {
                         piece.pop();
                     }
-                    if piece.len() - 1 >= r {
+                    if piece.len() > r {
                         continue;
                     }
                     // Replace nodes before, k .. k+r-1 by `piece`.
@@ -733,13 +730,19 @@ fn interior_extrema(c: &Cubic, fixed: (bool, bool)) -> Vec<(f64, bool)> {
             }
         }
         for t in roots {
-            if t > EXTREMUM_END_T && t < 1.0 - EXTREMUM_END_T {
+            // Next to a knot that can go, even an extremum at the very end
+            // counts: the knot belongs there, and `merge` moves it.
+            let (lo_t, hi_t) = (
+                if fixed.0 { EXTREMUM_END_T } else { EXTREMUM_NEAR_T },
+                1.0 - if fixed.1 { EXTREMUM_END_T } else { EXTREMUM_NEAR_T },
+            );
+            if t > lo_t && t < hi_t {
                 let at = c.eval(t);
                 let v = |p: Point| if x_axis { p.x } else { p.y };
                 let (lo, hi) = (v(c.p[0]).min(v(c.p[3])), v(c.p[0]).max(v(c.p[3])));
                 let slight = v(at) <= hi + OVERSHOOT && v(at) >= lo - OVERSHOOT;
                 let (end, is_fixed) = if t < 0.5 { (c.p[0], fixed.0) } else { (c.p[3], fixed.1) };
-                if !(slight && is_fixed && at.distance(end) < super::env("GT_CLOSE", CLOSE)) {
+                if !(slight && is_fixed && at.distance(end) < CLOSE) {
                     out.push((t, x_axis));
                 }
             }
