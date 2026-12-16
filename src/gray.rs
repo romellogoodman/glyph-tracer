@@ -160,10 +160,17 @@ impl Gray {
     /// Otsu's threshold on the 8-bit histogram, returned in ink units (0..1).
     /// Pixels with ink above the result are ink.
     pub fn otsu(&self) -> f32 {
+        let bin = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as usize;
         let mut hist = [0u64; 256];
-        for &v in &self.ink {
-            hist[(v.clamp(0.0, 1.0) * 255.0).round() as usize] += 1;
+        match self.eight_bit() {
+            Some(scan) => hist = scan.tally(bin).0,
+            None => self.ink.iter().for_each(|&v| hist[bin(v)] += 1),
         }
+        Self::otsu_of(&hist)
+    }
+
+    /// Otsu's threshold from the histogram, as a bin.
+    fn otsu_of(hist: &[u64; 256]) -> f32 {
         let total: u64 = hist.iter().sum();
         let sum_all: f64 = hist.iter().enumerate().map(|(i, &h)| i as f64 * h as f64).sum();
         let (mut sum_b, mut w_b) = (0.0f64, 0u64);
@@ -192,6 +199,12 @@ impl Gray {
     /// Typical paper and ink values: the means of the pixels below and above
     /// the Otsu threshold. Returns (paper, ink) in ink units.
     pub fn levels(&self) -> (f32, f32) {
+        if let Some(scan) = self.eight_bit() {
+            // One pass has counted the pixels; nothing below reads them again.
+            let t = Self::otsu_of(&scan.tally(|v| (v.clamp(0.0, 1.0) * 255.0).round() as usize).0);
+            let (n, sum) = scan.tally(|v| (v > t) as usize);
+            return ((sum[0] / n[0].max(1) as f64) as f32, (sum[1] / n[1].max(1) as f64) as f32);
+        }
         let t = self.otsu();
         let (mut lo, mut nlo, mut hi, mut nhi) = (0.0f64, 0u64, 0.0f64, 0u64);
         for &v in &self.ink {
@@ -204,6 +217,83 @@ impl Gray {
             }
         }
         ((lo / nlo.max(1) as f64) as f32, (hi / nhi.max(1) as f64) as f32)
+    }
+
+    /// The image as counts of the 256 values an 8-bit scan loads as, when
+    /// every pixel is one of them and the sums below can be had exactly.
+    ///
+    /// This is for the passes that only add pixels up (`otsu`, `levels`, and
+    /// the same in `refine`). Adding f32 values one by one in f64 gives a
+    /// result that depends on their order, so in general those passes have
+    /// to walk the image the way they always have. But every ink value an
+    /// 8-bit scan can hold is a whole multiple of 2^-32, and while the total
+    /// stays under 2^53 such multiples no partial sum is rounded at all,
+    /// whatever the order. The count of each value then gives the very same
+    /// sum, bit for bit, and one cheap pass does for all of them.
+    pub(crate) fn eight_bit(&self) -> Option<EightBit> {
+        let values: [f32; 256] = std::array::from_fn(EightBit::ink);
+        // Four tables, so that a run of equal pixels (paper) is not one long
+        // chain of additions to the same counter.
+        let mut count = [[0u32; 256]; 4];
+        // Counts the pixel; true when it is not exactly a gray level's value
+        // (NaN and anything out of range among them).
+        let see = |v: f32, count: &mut [u32; 256]| {
+            let level = (((1.0 - v) * 255.0 + 0.5) as usize).min(255);
+            count[level] = count[level].wrapping_add(1);
+            values[level].to_bits() != v.to_bits()
+        };
+        // (In blocks, to give up early on an image that is something else.)
+        for block in self.ink.chunks(1 << 14) {
+            let (quads, rest) = block.as_chunks::<4>();
+            let [a, b, c, d] = &mut count;
+            let mut other = false;
+            for q in quads {
+                other |= see(q[0], a) | see(q[1], b) | see(q[2], c) | see(q[3], d);
+            }
+            for &v in rest {
+                other |= see(v, a);
+            }
+            if other {
+                return None;
+            }
+        }
+        if self.ink.len() as u64 > u32::MAX as u64 {
+            return None;
+        }
+        let count: [u64; 256] = std::array::from_fn(|u| count.iter().map(|lane| lane[u] as u64).sum());
+        let total: u128 = (0..256).map(|u| count[u] as u128 * EightBit::units(u) as u128).sum();
+        (total < 1 << 53).then_some(EightBit { count })
+    }
+}
+
+/// See [`Gray::eight_bit`]: how many pixels there are of each 8-bit gray level.
+pub(crate) struct EightBit {
+    /// By gray level: 0 is black, 255 white.
+    count: [u64; 256],
+}
+
+impl EightBit {
+    /// The ink of a gray level, as `Gray::from_bytes` computes it.
+    fn ink(level: usize) -> f32 {
+        1.0 - level as f32 / 255.0
+    }
+
+    /// The same as a whole number of 2^-32s.
+    fn units(level: usize) -> u64 {
+        (Self::ink(level) as f64 * 4294967296.0) as u64
+    }
+
+    /// The pixels shared out among bins by their ink: the number in each
+    /// bin and the sum of their ink, exactly what adding them up one by one
+    /// in f64 gives. `bin_of` must return less than 256.
+    pub(crate) fn tally(&self, bin_of: impl Fn(f32) -> usize) -> ([u64; 256], [f64; 256]) {
+        let (mut n, mut units) = ([0u64; 256], [0u64; 256]);
+        for level in 0..256 {
+            let bin = bin_of(Self::ink(level));
+            n[bin] += self.count[level];
+            units[bin] += self.count[level] * Self::units(level);
+        }
+        (n, units.map(|u| u as f64 / 4294967296.0))
     }
 }
 
@@ -236,6 +326,83 @@ mod tests {
             out
         };
         pass(&pass(&img.ink, 1, 0), 0, 1)
+    }
+
+    /// `otsu` and `levels` written the plain way, pixel by pixel.
+    fn otsu_plainly(img: &Gray) -> f32 {
+        let mut hist = [0u64; 256];
+        for &v in &img.ink {
+            hist[(v.clamp(0.0, 1.0) * 255.0).round() as usize] += 1;
+        }
+        Gray::otsu_of(&hist)
+    }
+
+    fn levels_plainly(img: &Gray) -> (f32, f32) {
+        let t = otsu_plainly(img);
+        let (mut lo, mut nlo, mut hi, mut nhi) = (0.0f64, 0u64, 0.0f64, 0u64);
+        for &v in &img.ink {
+            if v > t {
+                hi += v as f64;
+                nhi += 1;
+            } else {
+                lo += v as f64;
+                nlo += 1;
+            }
+        }
+        ((lo / nlo.max(1) as f64) as f32, (hi / nhi.max(1) as f64) as f32)
+    }
+
+    #[test]
+    fn every_gray_level_is_a_whole_number_of_units() {
+        for level in 0..256 {
+            let ink = EightBit::ink(level);
+            assert_eq!(EightBit::units(level) as f64 / 4294967296.0, ink as f64, "level {level}");
+            // And the pass that counts them finds each one.
+            let img = Gray { width: 1, height: 1, ink: vec![ink] };
+            let scan = img.eight_bit().expect("a gray level");
+            assert_eq!(scan.count[level], 1, "level {level}");
+        }
+    }
+
+    #[test]
+    fn levels_of_an_eight_bit_scan_are_the_plain_ones_to_the_last_bit() {
+        let mut seed = 0x9e3779b97f4a7c15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for (w, h, dark) in [(1, 1, 2), (7, 5, 2), (64, 64, 3), (257, 131, 5), (640, 480, 2), (640, 480, 40)] {
+            // Paper with texture, ink with mottle, in the given proportion.
+            let ink: Vec<f32> = (0..w * h)
+                .map(|_| {
+                    let r = next();
+                    let level = if r % 64 < dark { 10 + (r >> 8) % 60 } else { 190 + (r >> 8) % 66 };
+                    1.0 - level as u8 as f32 / 255.0
+                })
+                .collect();
+            let img = Gray { width: w, height: h, ink };
+            assert!(img.eight_bit().is_some(), "{w} x {h}");
+            assert_eq!(img.otsu().to_bits(), otsu_plainly(&img).to_bits(), "{w} x {h}");
+            let (fast, plain) = (img.levels(), levels_plainly(&img));
+            assert_eq!((fast.0.to_bits(), fast.1.to_bits()), (plain.0.to_bits(), plain.1.to_bits()), "{w} x {h}");
+        }
+    }
+
+    #[test]
+    fn an_image_that_is_not_an_eight_bit_scan_is_added_up_the_plain_way() {
+        for odd in [0.5f32, 1e-3, -0.0, -0.25, 1.5, f32::NAN, f32::INFINITY] {
+            let mut img = Gray::new(9, 9);
+            img.ink[40] = 1.0;
+            img.ink[41] = odd;
+            assert!(img.eight_bit().is_none(), "{odd}");
+            let (fast, plain) = (img.levels(), levels_plainly(&img));
+            assert_eq!((fast.0.to_bits(), fast.1.to_bits()), (plain.0.to_bits(), plain.1.to_bits()), "{odd}");
+        }
+        // All black and large: more ink than can be summed without rounding.
+        let img = Gray { width: 2048, height: 1100, ink: vec![1.0; 2048 * 1100] };
+        assert!(img.eight_bit().is_none());
     }
 
     #[test]

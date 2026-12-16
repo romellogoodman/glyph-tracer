@@ -68,12 +68,20 @@ pub(super) fn probit(p: f64) -> f64 {
 /// threshold) in one pass over the image instead of two: the histogram
 /// keeps each bin's sum beside its count.
 pub(super) fn levels(img: &Gray) -> (f32, f32) {
+    let bin_of = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as usize;
     let mut count = [0u32; 256];
     let mut sum = [0.0f64; 256];
-    for &v in &img.ink {
-        let bin = (v.clamp(0.0, 1.0) * 255.0 + 0.5) as usize;
-        count[bin] += 1;
-        sum[bin] += v as f64;
+    if let Some(scan) = img.eight_bit() {
+        // An 8-bit scan has been counted value by value, and gives the sums
+        // the loop below would, to the last bit (`Gray::eight_bit`).
+        let (n, exact) = scan.tally(bin_of);
+        (count, sum) = (n.map(|c| c as u32), exact);
+    } else {
+        for &v in &img.ink {
+            let bin = bin_of(v);
+            count[bin] += 1;
+            sum[bin] += v as f64;
+        }
     }
     let total: u64 = count.iter().map(|&c| c as u64).sum();
     let sum_all: f64 = count.iter().enumerate().map(|(i, &c)| i as f64 * c as f64).sum();
