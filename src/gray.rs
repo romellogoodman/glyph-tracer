@@ -24,6 +24,14 @@ impl Gray {
         Ok(Gray { width, height, ink })
     }
 
+    /// Decode PNG or JPEG bytes; ink = 1 - luma / 255.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        let im = image::load_from_memory(bytes).context("decoding image")?.to_luma8();
+        let (width, height) = (im.width() as usize, im.height() as usize);
+        let ink = im.as_raw().iter().map(|&v| 1.0 - v as f32 / 255.0).collect();
+        Ok(Gray { width, height, ink })
+    }
+
     /// Save as 8-bit grayscale PNG (ink 1 -> black).
     pub fn save(&self, path: &Path) -> Result<()> {
         let buf: Vec<u8> = self.ink.iter().map(|&v| (255.0 * (1.0 - v.clamp(0.0, 1.0))).round() as u8).collect();

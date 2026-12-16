@@ -349,7 +349,7 @@ impl IndexRow {
         ]
     }
 
-    fn cap_px(&self) -> Option<f64> {
+    pub fn cap_px(&self) -> Option<f64> {
         self.cap_px.trim().parse().ok()
     }
 }

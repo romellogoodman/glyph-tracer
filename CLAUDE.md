@@ -30,7 +30,7 @@ gray → contour → fit → svg          trace: scan crop to outline
 ```
 
 - `src/lib.rs` — `trace_glyph`, the whole pipeline in one call.
-- `src/main.rs` — the CLI: `trace` (one crop) and `eval` (a corpus).
+- `src/cli/` — the CLI: `trace` (one crop) and `eval` (a corpus). The library never prints.
 - `scripts/corpus.py` — builds the test corpus from a Phantom Foundry checkout.
 - `corpus/` — the test set. Not committed; rebuilt by the script.
 
@@ -49,5 +49,7 @@ gray → contour → fit → svg          trace: scan crop to outline
 
 - `agent_docs/architecture.md` — the stages, the design decisions behind them,
   and what is deliberately left out. Read before changing `contour` or `fit`.
+- `agent_docs/cli.md` — output, errors, exit codes and naming. Read before adding
+  a command or option, or changing anything the CLI prints.
 - `agent_docs/corpus.md` — the corpus layout and how to build it.
 - `agent_docs/eval.md` — what each metric measures and what it can't tell you.
