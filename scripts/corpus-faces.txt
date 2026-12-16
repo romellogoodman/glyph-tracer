@@ -1,0 +1,35 @@
+# The faces of the glyph-tracer test corpus: Phantom Foundry face names, one per line.
+# Chosen to spread across books, decades, scan resolutions, styles and sizes.
+# Build with: uv run scripts/corpus.py --foundry <phantom-foundry> --out corpus --faces-file scripts/corpus-faces.txt
+plymouth                                 # rugged heavy roman, caps + lower + figures; BB&S 1907, 400 ppi; all 8 sizes 30-120 pt (cap 130-533 px)
+old-style-italic-no-59                   # italic, old-style with hairlines; BB&S 1907; cap 179-310 px
+wood-266-class-l                         # wood type, caps only; BB&S 1907; the largest letters in the set (cap 331-984 px)
+wood-627-class-o                         # wood type, second design; BB&S 1907; cap 396-792 px
+tudor-black-atf1897                      # blackletter; ATF 1897, 500 ppi; cap 194-345 px
+cloister-black-atf1912                   # blackletter, later cutting; ATF 1912, 400 ppi; cap 153-318 px
+french-script-atf1897                    # script, joined hairline strokes; ATF 1897, 500 ppi; cap 231-361 px
+franklin-gothic-atf1906                  # sans, bold gothic; ATF American Line 1906, 400 ppi; cap 178-316 px
+franklin-gothic-extra-condensed-atf1912  # sans, condensed and bold; ATF 1912; cap 252-416 px
+globe-gothic-atf1912                     # sans, lighter with flared strokes; ATF 1912; large, cap 254-520 px
+gothic-atf1898                           # sans, plain gothic; ATF desk book 1898, 300 ppi; cap 135-469 px
+baskerville-old-face-stephenson1908      # transitional roman; Stephenson Blake 1908 (British), 350 ppi; cap 180-266 px
+abbot-oldstyle-atf1906                   # quirky light display roman with flared strokes; ATF American Line 1906, 400 ppi; cap 124-305 px
+forum-hwcaslon1915                       # inscriptional roman capitals, light with fine serifs; H.W. Caslon 1915 (British), 300 ppi; the smallest caps, 123 px
+caslon-old-face-heavy-hwcaslon1915       # old-style roman, heavy Caslon; H.W. Caslon 1915 (British), 300 ppi; cap 138-238 px
+cadmus-old-style-farmer1899              # old-style roman; A.D. Farmer 1899, 500 ppi; cap 137-338 px
+french-old-style-boston1889              # old-style roman, light; Boston Type Foundry 1889 (the oldest book), 300 ppi; cap 141 px
+bodoni-book-atf1917                      # modern/didone with real hairlines, 130 glyphs; ATF supplement 1917, 400 ppi; cap 133-176 px
+lightface-no-2-atf1896                   # modern lightface, thin strokes at large size; ATF Pacific Coast 1896, 600 ppi; cap 273-684 px
+modern-no-20-various1930                 # modern roman text face; 1930 book, 360 ppi; cap 179 px
+de-vinne-atf1897                         # display roman (De Vinne), very large; ATF 1897, 500 ppi; cap 375-523 px
+antique-cleveland1895                    # slab/antique; Cleveland Type Foundry 1895, 500 ppi; cap 136-386 px
+clarendon-condensed-atf1900              # slab, condensed Clarendon; ATF desk book 1900, 400 ppi; cap 149-352 px
+modern-antique-atf1897                   # slab, bold; ATF 1897, 500 ppi; widest size range after plymouth, cap 117-499 px
+latin-antique-keystone1906               # wedge-serif latin; Keystone 1906, 500 ppi; cap 157-274 px
+art-gothic-boston1889                    # ornamental display, art nouveau; Boston 1889, 300 ppi; cap 143-204 px
+cooper-black-various1930                 # very bold soft-serif roman; 1930 book, 360 ppi; cap 231-278 px
+durable-millerrichard1921                # bold display roman; Miller & Richard 1921 (Scottish), 300 ppi; cap 137-199 px
+woodward-outline-inland1907              # outline face: thin contour lines, counters inside counters; Inland 1907, 400 ppi; cap 134-289 px
+# Tried and left out: cloister-oldstyle-atf1923, litho-roman-atf1923 (and bold-antique-atf1923, caslon-bold-atf1923):
+# in the ATF 1923 book the foundry manifest boxes span two or three stacked lines of the small alphabet
+# tables, so many "glyphs" are several letters and some labels are wrong. Not usable as tracer ground truth.
