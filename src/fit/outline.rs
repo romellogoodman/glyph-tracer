@@ -21,8 +21,9 @@ const SHARPEN_PART: f64 = 0.25;
 const OVERSHOOT: f64 = 0.05;
 /// ...and the knot would be less than this many pixels from the one that is there.
 const CLOSE: f64 = 1.0;
-/// The extra room a sharpened corner is given fades out over this many times
-/// the distance it was moved.
+/// The extra room a sharpened corner is given holds as far from the corner
+/// as the corner was moved (the polyline's own apex is that far away), and
+/// fades out over this many times the extra beyond that.
 const SHARPEN_REACH: f64 = 4.0;
 /// A knot made by the fitter may sit this fraction of the tolerance off the polyline.
 const KNOT_SLACK: f64 = 0.5;
@@ -32,6 +33,24 @@ const KNOT_SLACK: f64 = 0.5;
 const EXTREMUM_END_T: f64 = 0.018;
 const BULGE: f64 = 0.45;
 const EXTREMUM_NEAR_T: f64 = 0.002;
+/// `merge` looks at stretches of up to this many knots.
+const MERGE_SPAN: usize = 3;
+/// A stretch is nearly straight when every segment of it runs within this
+/// many degrees of its chord. `merge` may then take lines and line ends out
+/// of it too: a stem or flat edge with a ripple in it, which the line search
+/// cut into pieces with a sliver of curve between them.
+const SHALLOW_ANGLE: f64 = 12.0;
+/// What replaces a nearly straight stretch may be this many times as far
+/// from the polyline (root mean square) as what was there. The tolerance
+/// alone is not enough: one long piece that uses all of it traces the scan
+/// worse than several that do not.
+const SHALLOW_LOSS: f64 = 1.2;
+/// A piece at least `lmin_corner` long that bulges less than `STRAIGHT` px
+/// is a line in all but name. One such piece on its own, beside curves, is a
+/// stem flowing into a curve: it takes in no more than `SLIVER` times
+/// `lmin_corner` of them.
+const SLIVER: f64 = 1.0;
+const STRAIGHT: f64 = 0.1;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum KnotKind {
@@ -360,7 +379,16 @@ impl Fitter<'_> {
         let n = r.n;
         // The tolerance where the polyline is at vertex `j`, for the point `p`.
         let room = |p: Point, j: usize| {
-            let fade = |k: &Knot| if k.bonus > 0.0 { k.bonus - p.distance(k.pos) / SHARPEN_REACH } else { 0.0 };
+            // In full as far from the corner as the polyline's own apex is,
+            // fading beyond that.
+            let fade = |k: &Knot| {
+                if k.bonus > 0.0 {
+                    let moved = k.bonus + self.vtol[k.i % n];
+                    k.bonus - (p.distance(k.pos) - moved).max(0.0) / SHARPEN_REACH
+                } else {
+                    0.0
+                }
+            };
             self.vtol[j % n] + fade(ka).max(fade(kb)).max(0.0)
         };
         // Polyline to outline: the nearest point of the shape to each vertex.
@@ -607,68 +635,243 @@ impl Fitter<'_> {
         out
     }
 
-    /// Take out every knot the outline can do without. Up to three knots in
-    /// a row that are neither corners nor line ends go when one cubic across
-    /// them holds the invariant; that cubic is then cut at its own extrema,
-    /// and the change is kept if it leaves fewer knots than before. This is
-    /// what turns the ripples on a flat top into a single extremum.
-    fn merge(&self, nodes: &mut Vec<Node>) {
+    /// Is the stretch from knot `before` across the next `r` knots nearly
+    /// straight: no corner inside it, and every segment, lines included,
+    /// within `SHALLOW_ANGLE` of the chord of the whole stretch?
+    fn shallow(&self, nodes: &[Node], before: usize, r: usize) -> bool {
+        let len = nodes.len();
+        let at = |j: usize| (before + j) % len;
+        let Some(chord) = unit(nodes[at(r + 1)].knot.pos - nodes[before].knot.pos) else { return false };
+        let cos = SHALLOW_ANGLE.to_radians().cos();
+        let along = |v: Vec2| unit(v).is_none_or(|u| u.dot(chord) >= cos);
+        (1..=r).all(|j| nodes[at(j)].knot.kind != KnotKind::Corner)
+            && (0..=r).all(|j| {
+                let (p0, p3) = (nodes[at(j)].knot.pos, nodes[at(j + 1)].knot.pos);
+                match nodes[at(j)].shape {
+                    Shape::Line => along(p3 - p0),
+                    Shape::Cubic(c1, c2) => along(p3 - p0) && along(c1 - p0) && along(p3 - c2),
+                }
+            })
+    }
+
+    /// One line in place of the stretch from knot `before` across the next
+    /// `r` knots, if it holds the invariant and its mean squared distance
+    /// from the polyline is at most `limit`. A smooth knot at either end
+    /// takes the line's direction, and the curve beyond it is fitted again
+    /// to arrive that way; where the neighbour is a line, the knot is the
+    /// corner between the two. Returns the new list, rotated.
+    fn line_across(&self, nodes: &[Node], before: usize, r: usize, limit: f64) -> Option<Vec<Node>> {
+        let len = nodes.len();
+        if len < r + 3 {
+            return None;
+        }
+        let at = |j: usize| (before + j) % len;
+        let (mut prev, mut ka, mut end) = (nodes[at(len - 1)], nodes[before].knot, nodes[at(r + 1)]);
+        let after = nodes[at(r + 2)].knot;
+        let dir = unit(end.knot.pos - ka.pos)?;
+        let b = self.span(&ka, &end.knot);
+        let refit = |from: &Knot, to: &Knot| {
+            let z = self.span(from, to);
+            let pts = self.points(from, to, z);
+            let shape = if pts.len() < 3 {
+                self.tiny(from, to, z)
+            } else {
+                self.accept(&fit_one(self.opts.tolerance, self.w, &pts, from.tan, to.tan), from, to, z)?
+            };
+            let Shape::Cubic(c1, c2) = shape else { return None };
+            let whole = Cubic { p: [from.pos, c1, c2, to.pos] };
+            // No extremum may be left inside it, however near its end.
+            (!self.opts.extrema || interior_extrema(&whole, (false, false)).is_empty()).then_some(shape)
+        };
+        if ka.tan.is_some() {
+            match prev.shape {
+                Shape::Line => ka = Knot { tan: None, kind: KnotKind::Corner, bonus: 0.0, ..ka },
+                Shape::Cubic(..) => {
+                    ka = Knot { tan: Some(dir), kind: KnotKind::LineEnd, ..ka };
+                    prev.shape = refit(&prev.knot, &ka)?;
+                }
+            }
+        }
+        if end.knot.tan.is_some() {
+            match end.shape {
+                Shape::Line => end.knot = Knot { tan: None, kind: KnotKind::Corner, bonus: 0.0, ..end.knot },
+                Shape::Cubic(..) => {
+                    end.knot = Knot { tan: Some(dir), kind: KnotKind::LineEnd, ..end.knot };
+                    end.shape = refit(&end.knot, &after)?;
+                }
+            }
+        }
+        let pts = self.points(&ka, &end.knot, b);
+        let line = as_cubic(&Shape::Line, ka.pos, end.knot.pos);
+        if sum_sq(&pts, &line) > limit * pts.len() as f64 || !self.holds(&Shape::Line, &ka, &end.knot, b) {
+            return None;
+        }
+        let mut out: Vec<Node> = Vec::with_capacity(len - r);
+        out.push(end);
+        out.extend((r + 2..len - 1).map(|j| nodes[at(j)]));
+        out.push(prev);
+        out.push(Node { knot: ka, shape: Shape::Line });
+        Some(out)
+    }
+
+    /// One step of `merge`: the list with knots `k .. k+r-1` taken out, if
+    /// they can be.
+    fn merge_at(&self, nodes: &[Node], k: usize, r: usize) -> Option<Vec<Node>> {
         let tol = self.opts.tolerance;
+        let len = nodes.len();
         let removable = |k: &Knot| matches!(k.kind, KnotKind::Split | KnotKind::Extremum);
+            let at = |j: usize| (k + j) % len;
+            let before = (k + len - 1) % len;
+            let curves = r <= 3
+                && (0..r).all(|j| removable(&nodes[at(j)].knot))
+                && (0..r).all(|j| matches!(nodes[at(j)].shape, Shape::Cubic(..)))
+                && matches!(nodes[before].shape, Shape::Cubic(..));
+            if !curves && !self.shallow(nodes, before, r) {
+                return None;
+            }
+            let (ka, kb) = (nodes[before].knot, nodes[at(r)].knot);
+            let b = self.span(&ka, &kb);
+            let pts = self.points(&ka, &kb, b);
+            if pts.len() < 3 {
+                return None;
+            }
+            // Pieces that are lines in all but name, and the length
+            // of everything else.
+            let (mut long, mut rest) = (0usize, 0.0);
+            for j in 0..=r {
+                let (a, z) = (&nodes[(before + j) % len], &nodes[(before + j + 1) % len].knot);
+                let d = a.knot.pos.distance(z.pos);
+                if d >= self.lmin_corner && bulge(&as_cubic(&a.shape, a.knot.pos, z.pos)) < STRAIGHT {
+                    long += 1;
+                } else {
+                    rest += d;
+                }
+            }
+            // One of them on its own, beside curves, is a stem
+            // flowing into a curve, not a rippled edge. It takes in a
+            // sliver of curve at its end and nothing more.
+            if !curves && long == 1 && rest >= SLIVER * self.lmin_corner {
+                return None;
+            }
+            // The mean squared distance the new piece may have where
+            // something straight goes into it: a little more than
+            // what is there now.
+            let limit = if curves && long == 0 {
+                f64::INFINITY
+            } else {
+                let (mut was, mut count) = (0.0, 0usize);
+                for j in 0..=r {
+                    let (a, z) = (nodes[(before + j) % len], nodes[(before + j + 1) % len].knot);
+                    let q = self.points(&a.knot, &z, self.span(&a.knot, &z));
+                    was += sum_sq(&q, &as_cubic(&a.shape, a.knot.pos, z.pos));
+                    count += q.len();
+                }
+                SHALLOW_LOSS * SHALLOW_LOSS * was / count as f64
+            };
+            if !curves && let Some(next) = self.line_across(nodes, before, r, limit) {
+                return Some(next);
+            }
+            let trial = fit_one(tol, self.w, &pts, ka.tan, kb.tan);
+            let Some(shape) = self.accept(&trial, &ka, &kb, b) else { return None };
+            if sum_sq(&pts, &trial.0) > limit * pts.len() as f64 {
+                return None;
+            }
+            let mut piece = vec![Node { knot: ka, shape }, Node { knot: kb, shape: Shape::Line }];
+            if self.opts.extrema {
+                piece = self.split_extrema(piece);
+                piece.pop();
+                // `split_extrema` treats its input as a ring: the
+                // second node is only there to end the first.
+                piece.retain(|x| x.knot.i != kb.i || x.knot.on != kb.on || x.knot.pos != kb.pos);
+            } else {
+                piece.pop();
+            }
+            if piece.len() > r {
+                return None;
+            }
+            // Replace nodes before, k .. k+r-1 by `piece`.
+            let mut next: Vec<Node> = Vec::with_capacity(len);
+            let start = at(r);
+            for j in 0..len - r - 1 {
+                next.push(nodes[(start + j) % len]);
+            }
+            next.extend(piece);
+            Some(next)
+    }
+
+    /// Take out every knot the outline can do without, in two ways.
+    ///
+    /// Up to three knots in a row that are neither corners nor line ends go
+    /// when one cubic across them holds the invariant. This is what turns
+    /// the ripples on a flat top into a single extremum.
+    ///
+    /// A stretch that runs nearly straight (`shallow`) across up to
+    /// `MERGE_SPAN` knots, lines and line ends among them, becomes one line,
+    /// or failing that one cubic, when that fits the polyline no worse than
+    /// `SHALLOW_LOSS` times what it replaces. This is for the stem or flat
+    /// edge that ripples a little: the line search cuts it into pieces with
+    /// a sliver of curve at each ripple.
+    ///
+    /// Either way a new cubic is cut at its own extrema, and the change is
+    /// kept only if it leaves fewer knots than before.
+    fn merge(&self, nodes: &mut Vec<Node>) {
+        // What was tried and did not work, by everything it depended on:
+        // the stretch and the segment either side of it.
+        let mut failed: std::collections::HashSet<u64> = Default::default();
+        let key = |nodes: &[Node], k: usize, r: usize| {
+            use std::hash::{Hash, Hasher};
+            let len = nodes.len();
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            r.hash(&mut h);
+            for j in 0..(r + 4).min(len) {
+                let x = &nodes[(k + len - 2 + j) % len];
+                let tan = x.knot.tan.unwrap_or(Vec2::ZERO).to_point();
+                let (c1, c2) = if let Shape::Cubic(c1, c2) = x.shape { (c1, c2) } else { (x.knot.pos, x.knot.pos) };
+                (x.knot.kind as u8, x.knot.i, x.knot.on, matches!(x.shape, Shape::Line)).hash(&mut h);
+                for p in [x.knot.pos, tan, c1, c2] {
+                    (p.x.to_bits(), p.y.to_bits()).hash(&mut h);
+                }
+            }
+            h.finish()
+        };
         for _ in 0..4 {
             let mut changed = false;
             let mut k = 0;
             while k < nodes.len() {
                 let len = nodes.len();
                 let mut done = false;
-                for r in (1..=3usize).rev() {
+                for r in (1..=MERGE_SPAN).rev() {
                     // Knots k .. k+r-1 go; the curve runs from the knot
                     // before them to the knot after.
                     if len < r + 2 {
                         continue;
                     }
-                    let at = |j: usize| (k + j) % len;
-                    let before = (k + len - 1) % len;
-                    if !(0..r).all(|j| removable(&nodes[at(j)].knot))
-                        || !(0..r).all(|j| matches!(nodes[at(j)].shape, Shape::Cubic(..)))
-                        || !matches!(nodes[before].shape, Shape::Cubic(..))
-                    {
+                    let id = key(nodes, k, r);
+                    if failed.contains(&id) {
                         continue;
                     }
-                    let (ka, kb) = (nodes[before].knot, nodes[at(r)].knot);
-                    let b = self.span(&ka, &kb);
-                    let pts = self.points(&ka, &kb, b);
-                    if pts.len() < 3 {
-                        continue;
+                    match self.merge_at(nodes, k, r) {
+                        Some(next) => {
+                            *nodes = next;
+                            changed = true;
+                            done = true;
+                            break;
+                        }
+                        None => {
+                            failed.insert(id);
+                        }
                     }
-                    let trial = fit_one(tol, self.w, &pts, ka.tan, kb.tan);
-                    let Some(shape) = self.accept(&trial, &ka, &kb, b) else { continue };
-                    let mut piece = vec![Node { knot: ka, shape }, Node { knot: kb, shape: Shape::Line }];
-                    if self.opts.extrema {
-                        piece = self.split_extrema(piece);
-                        piece.pop();
-                        // `split_extrema` treats its input as a ring: the
-                        // second node is only there to end the first.
-                        piece.retain(|x| x.knot.i != kb.i || x.knot.on != kb.on || x.knot.pos != kb.pos);
-                    } else {
-                        piece.pop();
-                    }
-                    if piece.len() > r {
-                        continue;
-                    }
-                    // Replace nodes before, k .. k+r-1 by `piece`.
-                    let mut next: Vec<Node> = Vec::with_capacity(len);
-                    let start = at(r);
-                    for j in 0..len - r - 1 {
-                        next.push(nodes[(start + j) % len]);
-                    }
-                    next.extend(piece);
-                    *nodes = next;
-                    changed = true;
-                    done = true;
-                    break;
                 }
                 if done {
+                    // A line end whose line went into a curve is a knot like any other.
+                    let len = nodes.len();
+                    for j in 0..len {
+                        let lines = matches!(nodes[j].shape, Shape::Line)
+                            || matches!(nodes[(j + len - 1) % len].shape, Shape::Line);
+                        if nodes[j].knot.kind == KnotKind::LineEnd && !lines {
+                            nodes[j].knot.kind = KnotKind::Split;
+                        }
+                    }
                     // The list was rotated: start over on it.
                     k = 0;
                 } else {
@@ -689,6 +892,21 @@ impl Fitter<'_> {
 /// A knot no pass may take out.
 fn stays(k: &Knot) -> bool {
     matches!(k.kind, KnotKind::Corner | KnotKind::LineEnd)
+}
+
+/// The segment as a cubic, a line being one with its handles on the chord.
+fn as_cubic(shape: &Shape, p0: Point, p3: Point) -> Cubic {
+    match *shape {
+        Shape::Line => Cubic { p: [p0, p0 + (p3 - p0) / 3.0, p3 - (p3 - p0) / 3.0, p3] },
+        Shape::Cubic(c1, c2) => Cubic { p: [p0, c1, c2, p3] },
+    }
+}
+
+/// The sum of the squared distances from the points to the curve.
+fn sum_sq(pts: &[Point], c: &Cubic) -> f64 {
+    let cum = cumulative(pts);
+    let len = cum[pts.len() - 1].max(1e-9);
+    pts.iter().zip(&cum).map(|(p, s)| c.nearest(*p, s / len).1.powi(2)).sum()
 }
 
 /// How far the curve gets from the straight line through its ends.

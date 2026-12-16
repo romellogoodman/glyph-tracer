@@ -809,7 +809,9 @@ fn a_bump_on_a_straight_edge_keeps_the_edge_straight() {
         let poly = sample(&fine, noise, 23);
         let (path, lines, cubics, dev) = run(&format!("bump on edge noise {noise}"), &poly);
         assert_eq!(lines, 5);
-        assert!((1..=4).contains(&cubics), "{cubics} cubics");
+        // The blob itself, and no sliver of curve left where a line ends a
+        // few pixels short of it (`merge` takes those into the line).
+        assert!((1..=3).contains(&cubics), "{cubics} cubics");
         assert!(dev <= 0.35, "deviation {dev}");
         let top: Vec<kurbo::Line> = segs(&path)
             .into_iter()
@@ -1097,4 +1099,74 @@ fn every_extremum_is_an_on_curve_point() {
             assert_eq!(extrema_inside(&path), 0, "{name}, {degrees} degrees");
         }
     }
+}
+
+/// Print the knots of one corpus glyph, for reading while tuning:
+/// `GLYPH_TRACER_CORPUS=corpus GLYPH_TRACER_DUMP=face/dir cargo test --release dump_knots -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn dump_knots() {
+    let (Ok(root), Ok(dir)) = (std::env::var("GLYPH_TRACER_CORPUS"), std::env::var("GLYPH_TRACER_DUMP")) else { return };
+    let dir = std::path::Path::new(&root).join(dir);
+    let gray = crate::gray::Gray::load(&dir.join("gray.png")).expect("gray.png");
+    let mask = crate::gray::Gray::load(&dir.join("mask.png")).expect("mask.png");
+    let opts = crate::TraceOptions::default();
+    let found = crate::contour::trace(&gray, &opts.contour);
+    let kept: Vec<Vec<Point>> = found.polylines.into_iter().filter(|p| crate::mostly_inside(p, &mask)).collect();
+    let scale = opts.fit.scale(glyph_size(&kept));
+    let cleaned: Vec<Vec<Point>> = kept.iter().map(|c| clean(c)).collect();
+    let near = geom::Neighbours::new(&cleaned);
+    eprintln!("tolerance {:.3}, line tolerance {:.3}", scale.tolerance, scale.line_tolerance);
+    for (id, pts) in cleaned.iter().enumerate() {
+        if pts.len() < 3 {
+            continue;
+        }
+        let fitter = Fitter::new(pts, &scale, &near, id);
+        let Some(nodes) = fitter.run() else { continue };
+        eprintln!("contour {id}: {} vertices, {} knots", pts.len(), nodes.len());
+        for (k, x) in nodes.iter().enumerate() {
+            let next = nodes[(k + 1) % nodes.len()].knot.pos;
+            let shape = match x.shape {
+                outline::Shape::Line => "line ".to_string(),
+                outline::Shape::Cubic(a, b) => format!("cubic ({:.1} {:.1}) ({:.1} {:.1})", a.x, a.y, b.x, b.y),
+            };
+            eprintln!(
+                "  {k:3} {:9} v{:5} ({:7.2} {:7.2}) bonus {:.2} len {:6.1} {shape}",
+                format!("{:?}", x.knot.kind),
+                x.knot.i,
+                x.knot.pos.x,
+                x.knot.pos.y,
+                x.knot.bonus,
+                x.knot.pos.distance(next),
+            );
+        }
+    }
+}
+
+#[test]
+fn a_sharpened_corner_has_its_room_as_far_as_the_apex() {
+    // A square whose corner at (0, 0) is rounded, traced from the corner's
+    // apex along the bottom side. The vertex after the apex is 1.5 px from
+    // the point where the sides meet and 1.2 px from the bottom side. With the corner
+    // put back at that point (0.7 px past the 0.8 px tolerance), the side
+    // must still count as holding: the extra room is there in full out to
+    // the apex, and only fades beyond it.
+    use super::outline::{Knot, KnotKind, Shape};
+    let mut pts =
+        vec![Point::new(0.45, 1.45), Point::new(0.9, 1.2), Point::new(1.9, 0.55), Point::new(3.0, 0.2), Point::new(4.2, 0.03)];
+    pts.extend((5..=100).map(|x| Point::new(x as f64, 0.0)));
+    pts.extend((1..=100).map(|y| Point::new(100.0, y as f64)));
+    pts.extend((0..100).rev().map(|x| Point::new(x as f64, 100.0)));
+    pts.extend((3..100).rev().map(|y| Point::new(0.0, y as f64)));
+    pts.push(Point::new(0.25, 2.1));
+    let scale = FitOptions { tolerance: Some(0.8), ..FitOptions::default() }.scale(100.0);
+    let near = geom::Neighbours::new(std::slice::from_ref(&pts));
+    let fitter = Fitter::new(&pts, &scale, &near, 0);
+    let corner = Point::new(0.0, 0.0);
+    let moved = pts[0].distance(corner);
+    let ka = Knot { i: 0, on: true, pos: corner, tan: None, kind: KnotKind::Corner, bonus: moved - 0.8 };
+    let kb = Knot { i: 100, on: true, pos: pts[100], tan: None, kind: KnotKind::Corner, bonus: 0.0 };
+    assert!(fitter.holds(&Shape::Line, &ka, &kb, 100));
+    // Without the allowance the same line does not hold.
+    assert!(!fitter.holds(&Shape::Line, &Knot { bonus: 0.0, ..ka }, &kb, 100));
 }

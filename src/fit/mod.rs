@@ -18,8 +18,8 @@
 //!   cannot be drawn fatter, thinner or shorter than it is;
 //! - the one exception is a corner put back sharp: there the outline may
 //!   leave the polyline by up to `SHARPEN_MAX` px more (never more than
-//!   `SHARPEN_PART` of the room around the corner), fading out within a few
-//!   pixels of it.
+//!   `SHARPEN_PART` of the room around the corner), in full as far from the
+//!   corner as it was moved and fading out within a few pixels beyond.
 //!
 //! A proposal that fails is repaired where it fails: a line becomes a stretch
 //! for the curve fitter, a corner that cannot be sharpened is traced round,
@@ -67,7 +67,12 @@
 //!    or corner the curve leaves already heading that way.
 //! 6. **Merge** (`merge`): up to three knots in a row that are neither
 //!    corners nor line ends are taken out when one cubic across them holds
-//!    the invariant and, cut at its own extrema, leaves fewer points.
+//!    the invariant and, cut at its own extrema, leaves fewer points. A
+//!    nearly straight stretch, lines included, becomes one line (the curves
+//!    beyond its ends are refitted to arrive in its direction) or one cubic
+//!    when that also fits the polyline about as well as what it replaces:
+//!    this joins the pieces of a rippled stem and takes in the sliver of
+//!    curve between a line's end and an extremum a few pixels on.
 //!
 //! # What the result guarantees
 //!
