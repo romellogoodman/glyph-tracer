@@ -8,6 +8,7 @@
 //!   eval     score outlines against the scan; run a corpus
 //!   potrace  the control trace: run the potrace binary, parse its SVG
 //!   svg      write an outline as SVG
+//!   figure   draw the scan and both tracers' outlines side by side
 //!
 //! Coordinates everywhere: image space, x right, y DOWN, in pixels. Pixel
 //! (i, j) covers the square [i, i+1] x [j, j+1]; its sample sits at its
@@ -15,6 +16,7 @@
 
 pub mod contour;
 pub mod eval;
+pub mod figure;
 pub mod fit;
 pub mod gray;
 pub mod potrace;

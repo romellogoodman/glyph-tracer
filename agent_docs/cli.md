@@ -11,14 +11,15 @@ All of it lives in `src/cli/`. The library (`src/*.rs`) never prints.
 - `ui.rs` — the only place that decides color, glyphs and layout, and the
   only way to write to stderr.
 - `error.rs` — `CliError`: one class, one stable `reason`, one exit code.
-- `trace.rs`, `eval.rs` — one file per command.
+- `trace.rs`, `eval.rs`, `compare.rs` — one file per command.
 
 ## Rules that hold everywhere
 
 1. **stdout is the answer; everything else is stderr.** `trace` without
    `--output` prints the SVG and nothing else. With `--output` the receipt
    goes to stderr, and a stdout that isn't a terminal gets the bare output
-   path. `eval` prints its table on stdout.
+   path. `eval` prints its table on stdout. `compare` follows `trace`: its
+   SVG figure is the answer.
 2. **`--json` is the only format switch.** It puts exactly one JSON document
    on stdout (pretty on a terminal, one line otherwise). On failure stdout
    stays empty and stderr gets one single-line error document with `status`,
@@ -47,6 +48,8 @@ All of it lives in `src/cli/`. The library (`src/*.rs`) never prints.
 ## Names
 
 - Value hints: `<FILE>`, `<DIR>`, `<PATH>`, `<NUMBER>`, `<NAME>`.
+  One exception: `compare --detail <X,Y,W,H>`, a box in scan pixels, which
+  no single-word hint describes.
 - Standard options keep their standard meaning: `-o, --output` (`-` is
   stdout), `-n, --limit`, `--json`, `--no-color`, `-h, --help`, `-v, --version`.
   No other short options.
@@ -54,7 +57,8 @@ All of it lives in `src/cli/`. The library (`src/*.rs`) never prints.
 - A new `reason` goes in `error.rs`'s callers as a snake_case literal. Current
   ones: `unknown_option`, `unknown_command`, `invalid_arguments`, `not_found`,
   `invalid_image`, `invalid_corpus`, `no_ink`, `read_failed`, `write_failed`,
-  `partial_failure`, `internal_error`.
+  `partial_failure`, `internal_error`, `missing_command` (potrace isn't
+  installed; exit 2, recovery `brew install potrace`), `potrace_failed`.
 
 ## Where we differ from the guideline, on purpose
 

@@ -12,6 +12,31 @@ project's scans with potrace as the control.
 Status: early, and it works. On the test corpus it is closer to the scan
 than potrace and uses fewer points. See [First results](#first-results).
 
+## What it looks like
+
+Each figure is one letter from the test corpus: the scan, potrace's outline
+and glyph-tracer's, drawn as a font editor shows them. Squares are corner
+points, discs are smooth points, rings are handles. Edge error is how far the
+outline is from the scan's gray values; lower is closer.
+
+![Three panels of a bold sans-serif capital R. The scan; potrace's outline in orange with 36 points spread along the stems and curves; glyph-tracer's outline in blue with 19 points, the stems and leg drawn as straight lines between corner points and the bowl as curves with horizontal and vertical handles.](docs/figures/franklin-gothic-R.svg)
+
+Franklin Gothic, 72 pt, from American Type Founders' 1906 specimen book
+([americanlinetype00daysrich](https://archive.org/details/americanlinetype00daysrich)).
+
+![Four panels of a small serif capital R whose scan is 108 by 132 pixels. The scan with a box around the foot of the stem; potrace's outline in orange, 33 points; glyph-tracer's in blue, 24 points; and the boxed foot enlarged until the scan's pixels are squares, with both outlines over it. They part by about a pixel at the tip of the serif and along the bracket.](docs/figures/modern-antique-R-18pt.svg)
+
+Modern Antique, 18 pt, from American Type Founders' 1897 specimen book
+([specimensoftypeb00amer](https://archive.org/details/specimensoftypeb00amer)).
+The fourth panel is 30 scan pixels across.
+
+![Four panels of a blackletter capital C. The scan with a box at the upper right corner of the letter; potrace's outline in orange, 69 points; glyph-tracer's in blue, 33 points; and the corner enlarged, where glyph-tracer's hard corner reaches about a pixel past the rounded tip of the ink and potrace's stops short of it.](docs/figures/tudor-black-C.svg)
+
+Tudor Black, 48 pt, from the same 1897 book. Not a win on closeness:
+glyph-tracer uses half the points, and its edge error is the higher of the two.
+
+`scripts/figures.sh` redraws these and six more in `docs/figures/`.
+
 ## What it does differently
 
 - **Reads the gray.** potrace needs a black-and-white image, so every edge is
@@ -29,12 +54,14 @@ cargo build --release
 glyph-tracer trace letter.png --output letter.svg
 glyph-tracer trace letter.png --mask letter-mask.png --json
 glyph-tracer eval corpus --csv scores.csv --sheet sheet.html
+glyph-tracer compare letter.png --detail 40,12,28,28 --output figure.svg
 ```
 
 `trace` takes a grayscale PNG or JPEG of one letter and writes an SVG in the
 scan's pixel coordinates. `--mask` says which ink belongs to the letter when a
 neighbour pokes into the crop. `eval` traces a whole corpus with glyph-tracer
 and potrace, scores both against the scans, and writes a side-by-side sheet.
+`compare` draws one letter three ways in a single SVG: the scan, potrace's outline and glyph-tracer's.
 Run `glyph-tracer <command> --help` for the options.
 
 ## First results

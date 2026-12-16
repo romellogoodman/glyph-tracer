@@ -1,6 +1,7 @@
 //! The command line: arguments, help, and dispatch. Presentation rules are
 //! in agent_docs/cli.md; `ui` and `error` are the only places that print.
 
+pub mod compare;
 pub mod error;
 pub mod eval;
 pub mod trace;
@@ -26,6 +27,8 @@ const ROOT_AFTER: &str = "\x1b[1;35mExamples:\x1b[0m
     glyph-tracer trace letter.png --output letter.svg
 
     glyph-tracer eval corpus --sheet sheet.html
+
+    glyph-tracer compare letter.png --output figure.svg
 
 \x1b[1;35mLearn more:\x1b[0m
   https://github.com/romellogoodman/glyph-tracer";
@@ -53,6 +56,20 @@ const EVAL_AFTER: &str = "\x1b[1;35mExamples:\x1b[0m
   The table goes to stdout, tab-separated when stdout is not a terminal.
   Exits 1 when glyph-tracer fails on any glyph; the table is still printed.
   Uses each glyph's potrace.svg, and runs potrace only where one is missing.";
+
+const COMPARE_AFTER: &str = "\x1b[1;35mExamples:\x1b[0m
+    glyph-tracer compare letter.png --output figure.svg
+
+    glyph-tracer compare letter.png --mask letter-mask.png --detail 40,12,28,28 --output figure.svg
+
+    glyph-tracer compare letter.png --fill > figure.svg
+
+\x1b[1;35mNotes:\x1b[0m
+  The figure has three panels at one scale: the scan, potrace's outline, glyph-tracer's outline.
+  --detail takes a box in scan pixels, from the top left corner: X,Y,W,H.
+  Without --mask, potrace traces FILE cut to black and white at its Otsu level.
+  Without --output the SVG goes to stdout and nothing else is printed.
+  Needs potrace on PATH.";
 
 #[derive(Parser)]
 #[command(
@@ -105,6 +122,15 @@ pub enum Command {
         next_display_order = None,
     )]
     Eval(eval::EvalArgs),
+
+    /// Draw a figure of one letter: the scan, potrace's outline and glyph-tracer's
+    #[command(
+        override_usage = "glyph-tracer compare <FILE> [options]",
+        help_template = TEMPLATE,
+        after_help = COMPARE_AFTER,
+        next_display_order = None,
+    )]
+    Compare(compare::CompareArgs),
 }
 
 /// The tracer's settings, shared by `trace` and `eval`.
@@ -245,6 +271,7 @@ pub fn run() -> i32 {
         }
         Some(Command::Trace(args)) => guard("trace", || trace::run(&args, &ui)),
         Some(Command::Eval(args)) => guard("eval", || eval::run(&args, &ui)),
+        Some(Command::Compare(args)) => guard("compare", || compare::run(&args, &ui)),
     };
     match result {
         Ok(()) => 0,
@@ -309,7 +336,7 @@ fn guard(command: &str, f: impl FnOnce() -> error::Result<()> + std::panic::Unwi
 /// Turn a clap parse failure into a usage error in the house format: name
 /// the token, offer at most one close alternative, point to help.
 fn usage_error(e: &clap::Error, raw: &[String]) -> CliError {
-    let command = raw.iter().skip(1).find(|a| matches!(a.as_str(), "trace" | "eval"));
+    let command = raw.iter().skip(1).find(|a| matches!(a.as_str(), "trace" | "eval" | "compare"));
     let path = match command {
         Some(c) => format!("glyph-tracer {c}"),
         None => "glyph-tracer".to_string(),

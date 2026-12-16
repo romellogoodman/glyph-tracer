@@ -33,7 +33,7 @@ pub struct TraceArgs {
     tuning: Tuning,
 }
 
-fn load(path: &Path, what: &str) -> Result<Gray> {
+pub(super) fn load(path: &Path, what: &str) -> Result<Gray> {
     let shown = path.display();
     if path == Path::new("-") {
         let mut bytes = Vec::new();
